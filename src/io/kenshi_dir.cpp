@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <iterator>
 #include <set>
+#include <vector>
 
 namespace md {
 
@@ -95,6 +96,20 @@ uint64_t Fnv64File(const std::string& path) {
     }
     return h;
 }
+// The game exe is the first `kenshi*.exe` of the install (case-insensitive, sorted; `_x64.exe` preferred), as Install::Check finds it: GOG ships kenshi_GOG_x64.exe.
+std::string FindGameExe(const std::string& dir) {
+    namespace fs = std::filesystem;
+    auto lower = [](std::string n) { std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return (char)std::tolower(c); }); return n; };
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        const std::string n = e.path().filename().string(), l = lower(n);
+        if (l.rfind("kenshi", 0) == 0 && l.size() > 4 && l.compare(l.size() - 4, 4, ".exe") == 0) names.push_back(n);
+    }
+    std::sort(names.begin(), names.end());
+    for (const std::string& n : names) { const std::string l = lower(n); if (l.size() > 8 && l.compare(l.size() - 8, 8, "_x64.exe") == 0) return n; }
+    return names.empty() ? std::string() : names[0];
+}
 const char* const kBuildFileList[kBuildFiles] = { "kenshi_x64.exe", "Plugin_Terrain_x64.dll", "data/gamedata.base", "data/materials/debug.material", "data/materials/deferred/buildings.material" };
 struct BuildRow { const char* name; const char* platform; uint64_t h[kBuildFiles]; };
 const BuildRow kBuilds[] = {
@@ -106,7 +121,11 @@ const char* const* KenshiBuildFiles() { return kBuildFileList; }
 
 bool KenshiFingerprint(const std::string& dir, uint64_t out[kBuildFiles]) {
     bool all = true;
-    for (int i = 0; i < kBuildFiles; ++i) { out[i] = Fnv64File(dir + "/" + kBuildFileList[i]); all = all && out[i] != 0; }
+    for (int i = 0; i < kBuildFiles; ++i) {
+        const std::string name = i == 0 ? FindGameExe(dir) : std::string(kBuildFileList[i]);
+        out[i] = name.empty() ? 0 : Fnv64File(dir + "/" + name);
+        all = all && out[i] != 0;
+    }
     return all;
 }
 
