@@ -35,8 +35,41 @@ struct WeatherDef {
     float clouds = 0.f, rain = 0.f, wind = 0.f, wetness = 0.f, dust = 0.f, haze = 0.f;
     float strength_min = 1.f, strength_max = 1.f;
     KsVec3 sky_mult = { 1.f, 1.f, 1.f };
-    bool fog_on = false; float fog_min = 0.f, fog_max = 0.f;
+    bool fog_on = false; float fog_min = 0.f, fog_max = 0.f;   // units (0.1 m)
+    float fog_wind_min = 0.f, fog_wind_max = 0.f;
+    KsVec3 fog_colour = { 1.f, 1.f, 1.f };
 };
+
+// The weather fog the original gives its fog programs: fogColour = (colour, amount), fogDensity = 1 / distance (exe 1409e8f70, 1409ea410 -> 14010b440, 14010b2e0).
+struct WeatherFog { float amount = 0.f, distance = 0.f; KsVec3 colour = { 0.f, 0.f, 0.f }; };
+// exe 1409e8cc0 (amount), 1409dc350 (distance by the running strength); 1409de7b0: with equal wind limits the distance is the larger record distance
+inline WeatherFog WeatherFogOf(const WeatherDef& w, float strength) {
+    float d = w.fog_max > w.fog_min ? w.fog_max : w.fog_min;
+    if (w.fog_wind_min != w.fog_wind_max) {
+        const float k = (strength - w.fog_wind_min) / (w.fog_wind_max - w.fog_wind_min);
+        d = w.fog_min + (w.fog_max - w.fog_min) * (k < 0.f ? 0.f : (k > 1.f ? 1.f : k));
+    }
+    return { w.fog_on ? 1.f : 0.f, d, w.fog_colour };
+}
+// exe 1409dbfa0, 1409e8cc0: the change of weather takes the first 2.5 % of the new weather's duration; progress = passed share of it
+inline float WeatherFogTransition(float progress) { const float t = progress / 0.025f; return t < 0.f ? 0.f : (t > 1.f ? 1.f : t); }
+inline WeatherFog WeatherFogLerp(const WeatherFog& a, const WeatherFog& b, float t) {   // exe 1409e8de0
+    return { (b.amount - a.amount) * t + a.amount, (b.distance - a.distance) * t + a.distance,
+             { a.colour.x + (b.colour.x - a.colour.x) * t, a.colour.y + (b.colour.y - a.colour.y) * t, a.colour.z + (b.colour.z - a.colour.z) * t } };
+}
+// exe 1409e8f70, 1409e8a60: dist2 = squared distance (units) from a sample point to the region's rectangle
+inline float WeatherFogRegionWeight(float dist2) { const float k = dist2 / (kBlendUnits * kBlendUnits); return 1.f - (k < 1.f ? k : 1.f); }
+// Weighted sum over the regions, weights normalised to 1 (exe 1409e8f70; at most 4 regions)
+inline WeatherFog WeatherFogMix(const WeatherFog* f, const float* weight, int n) {
+    float sum = 0.f; for (int i = 0; i < n; ++i) sum += weight[i];
+    WeatherFog r;
+    for (int i = 0; i < n && sum > 0.f; ++i) {
+        const float w = weight[i] / sum;
+        r.amount += w * f[i].amount; r.distance += w * f[i].distance;
+        r.colour.x += w * f[i].colour.x; r.colour.y += w * f[i].colour.y; r.colour.z += w * f[i].colour.z;
+    }
+    return r;
+}
 struct SeasonDef {
     std::string id;
     float share = 1.f;                   // the 2nd triple value, or the equal share

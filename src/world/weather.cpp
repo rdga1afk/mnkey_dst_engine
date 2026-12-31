@@ -22,6 +22,8 @@ WeatherDef MakeWeather(const md::fcs::GameData& r, const std::array<int32_t, 3>&
     w.strength_min = F(r, "effect strength min", 1.f); w.strength_max = F(r, "effect strength max", 1.f);
     w.sky_mult = Rgb(I(r, "sky color mult", 0xFFFFFF));
     w.fog_on = B(r, "fog enabled"); w.fog_min = F(r, "fog distance min"); w.fog_max = F(r, "fog distance max");
+    w.fog_wind_min = F(r, "fog wind min"); w.fog_wind_max = F(r, "fog wind max");
+    w.fog_colour = Rgb(I(r, "fog color", 0xFFFFFF));
     return w;
 }
 
