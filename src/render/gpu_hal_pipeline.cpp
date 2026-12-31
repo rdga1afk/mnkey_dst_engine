@@ -58,20 +58,15 @@ static SDL_GPUGraphicsPipeline* PipeCache_Get(uint32_t hash) {
     return nullptr;
 }
 
-static void PipeCache_Put(uint32_t hash, SDL_GPUGraphicsPipeline* pipe) {
+// A full table takes nothing: every entry may still be held by a GpuPipeline, so none is released to make room. false: the caller owns the object.
+static bool PipeCache_Put(uint32_t hash, SDL_GPUGraphicsPipeline* pipe) {
     for (int i = 0; i < PIPE_CACHE_MAX; ++i) {
         if (!s_pipe_cache[i].used) {
             s_pipe_cache[i] = { hash, pipe, true };
-            return;
+            return true;
         }
     }
-    // Full: evict slot 0 (oldest, simple FIFO for this small table)
-    if (s_pipe_cache[0].pipe)
-        SDL_ReleaseGPUGraphicsPipeline(md::GpuDevice::Get().SDLDevice(),
-                                        s_pipe_cache[0].pipe);
-    // Shift left and insert at end
-    for (int i = 0; i < PIPE_CACHE_MAX - 1; ++i) s_pipe_cache[i] = s_pipe_cache[i+1];
-    s_pipe_cache[PIPE_CACHE_MAX-1] = { hash, pipe, true };
+    return false;
 }
 
 void MdPipeCache_Invalidate(const char* vert_path, const char* frag_path) {
@@ -551,6 +546,7 @@ bool GpuPipeline::Create(const Desc& desc) {
     const uint32_t pipe_hash = CacheKey(desc, raster_bits);
     SDL_GPUGraphicsPipeline* cached = PipeCache_Get(pipe_hash);
     if (cached) {
+        owns_pipeline_ = false;
         SDL_ReleaseGPUShader(dev, vert_sh);
         SDL_ReleaseGPUShader(dev, frag_sh);
         sdl_pipeline_ = cached;
@@ -568,7 +564,7 @@ bool GpuPipeline::Create(const Desc& desc) {
     SDL_ReleaseGPUShader(dev, vert_sh);
     SDL_ReleaseGPUShader(dev, frag_sh);
 
-    if (sdl_pipeline_) PipeCache_Put(pipe_hash, sdl_pipeline_);
+    if (sdl_pipeline_) owns_pipeline_ = !PipeCache_Put(pipe_hash, sdl_pipeline_);
 
     if (!sdl_pipeline_) {
         MD_LOG(MD_LOG_WARNING, "[GpuPipeline] SDL_CreateGPUGraphicsPipeline failed: %s",
@@ -601,6 +597,8 @@ void GpuPipeline::Destroy() {
         // (same call Reload() already makes) both releases the GPU resource
         // AND evicts the cache entry atomically, closing the gap.
         MdPipeCache_Invalidate(desc_.vert_path, desc_.frag_path);
+        if (owns_pipeline_) SDL_ReleaseGPUGraphicsPipeline(md::GpuDevice::Get().SDLDevice(), sdl_pipeline_);   // not in the cache: nobody else holds it
+        owns_pipeline_ = false;
         sdl_pipeline_ = nullptr;
         md::GpuResourceTracker::Get().OnPipelineDestroy();
     }

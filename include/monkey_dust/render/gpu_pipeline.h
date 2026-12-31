@@ -65,6 +65,7 @@ public:
 private:
     friend class GpuCommandBuffer;
     SDL_GPUGraphicsPipeline* sdl_pipeline_ = nullptr;
+    bool owns_pipeline_ = false;   // the object cache was full: this pipeline is released by Destroy()
     GpuRasterState raster_ = {};
     Desc           desc_   = {};  // stored at Create() for Reload()
 };
