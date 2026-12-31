@@ -573,7 +573,7 @@ void GrassMapFor(ZoneGround& z, const std::vector<uint8_t>& base, bool multi_bio
             if (z.BiomeKey(px, pz) != biome) out[(size_t)r * 129 + c] = 0;
         }
 }
-struct GrassTable {   // the exe's one RandomTable (60000 floats), filled from a fixed seed (DE-023); not reset between pages or calls
+struct GrassTable {   // the exe's one RandomTable (60000 floats), filled from a fixed seed (DE-023); each page seeks to its own place (below)
     std::vector<float> st;
     md::grass::RandomTable rt;
     GrassTable() : st(60000) {
@@ -680,6 +680,8 @@ bool ScatterGrassPages(const std::string& kenshi_dir, const Foliage& f, float cx
                             const float ncx = std::max(page.left, std::min(cx, page.right)) - cx, ncz = std::max(page.top, std::min(cz, page.bottom)) - cz;
                             if (ncx * ncx + ncz * ncz > range_units * range_units) continue;   // the page is out of range
                             const uint32_t count = md::grass::CandidateCount(l, page);
+                            // DEVIATION: the whole mesh is made again as the camera moves; without this every page drew other numbers each time and the grass jumped
+                            table.rt.Seek((uint32_t)(zx * 2 + px) * 73856093u ^ (uint32_t)(zz * 2 + py) * 19349663u ^ (uint32_t)gi * 83492791u ^ (uint32_t)c * 2654435761u);
                             std::vector<float> buf((size_t)count * 4);
                             const uint32_t n = md::grass::PopulateBilinear(table.rt, l, tf, page, count, buf.data());
                             for (uint32_t k = 0; k < n && out.size() < max_blades; ++k) {

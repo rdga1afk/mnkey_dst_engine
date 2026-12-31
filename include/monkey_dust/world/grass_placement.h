@@ -24,6 +24,12 @@ struct RandomTable {
 
     void Init(float* storage, uint32_t n) { table = storage; size = n; index = 0; stride = 1; counter = 0; }
 
+    // DEVIATION: start the walk at a place given by `key` (our pager seeks before each page, so a page made again gives the same blades; the exe fills a page once and keeps it).
+    void Seek(uint32_t key) {
+        key ^= key >> 16; key *= 0x85ebca6bu; key ^= key >> 13; key *= 0xc2b2ae35u; key ^= key >> 16;   // neighbouring keys land far apart
+        stride = 1 + key % 23; counter = 0; index = (key >> 5) % (size - 24);
+    }
+
     // 140a44b30: when fewer than `stride` entries remain, restart at `counter` with a longer stride (1..23).
     float Unit() {
         if (size - stride <= index) {
