@@ -126,10 +126,10 @@ static const md::EmbeddedSpirv* s_embedded = nullptr;
 static size_t s_embedded_count = 0;
 void md::RegisterEmbeddedSpirv(const md::EmbeddedSpirv* table, size_t count) { s_embedded = table; s_embedded_count = count; }
 
-static md::EmbeddedSpirv s_runtime[8];
+static md::EmbeddedSpirv s_runtime[64];
 static size_t s_runtime_n = 0;
 void md::RegisterRuntimeSpirv(const char* path, const unsigned char* data, size_t size) {
-    if (s_runtime_n < 8) s_runtime[s_runtime_n++] = { path, data, size };
+    if (s_runtime_n < 64) s_runtime[s_runtime_n++] = { path, data, size };
     else MD_LOG(MD_LOG_WARNING, "[GpuPipeline] runtime SPIR-V table full: %s not registered", path);
 }
 
