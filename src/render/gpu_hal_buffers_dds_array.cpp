@@ -1,5 +1,6 @@
 #include <vector>
 #include "gpu_hal_buffers_internal.h"
+#include <SDL3/SDL_timer.h>
 #include <monkey_dust/render/gpu_hal_free_functions.h>
 
 // Per-mip BC-compressed byte size (4×4 texel blocks) — declared in
@@ -218,22 +219,27 @@ bool GpuTexture::InitFromDDSArray(const char* const* paths, int count,
     }
     fprintf(stderr, "[DDS array] data mapped+copied OK\n");
 
-    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
-    if (!cmd) {
-        fprintf(stderr, "[DDS array] AcquireGPUCommandBuffer returned NULL!\n");
-        SDL_ReleaseGPUTransferBuffer(dev, tb);
-        SDL_ReleaseGPUTexture(dev, sdl_tex_); sdl_tex_ = nullptr;
-        md::GpuResourceTracker::Get().OnTextureDestroy();
-        for (int i=0;i<count;++i) md::fs_free(layers[i].buf);
-        free(layers); return false;
-    }
-    fprintf(stderr, "[DDS array] cmd acquired OK\n");
-    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
-
+    // every (layer, mip) region of the transfer buffer, in order
+    std::vector<size_t> sizes; sizes.reserve((size_t)count * 16);
+    for (int i = 0; i < count; ++i) for (int m = 0; m < ref_mips && m < 32; ++m) sizes.push_back(mip_sz[m]);
+    const int mips_per_layer = ref_mips < 32 ? ref_mips : 32, regions = (int)sizes.size();
     uint32_t tb_off = 0;
-    for (int i=0;i<count;++i) {
-        int mw=ref_w, mh=ref_h;
-        for (int m=0; m<ref_mips && m<32; ++m) {
+    for (int first = 0; first < regions; ) {
+        // the main thread waits for this call: it uploads everything at once
+        const int n = t_no_jobs ? md::DdsUploadPiece(sizes.data(), regions, first, md::kDdsUploadChunk) : regions;
+        SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev);
+        if (!cmd) {
+            fprintf(stderr, "[DDS array] AcquireGPUCommandBuffer returned NULL!\n");
+            SDL_ReleaseGPUTransferBuffer(dev, tb);
+            SDL_ReleaseGPUTexture(dev, sdl_tex_); sdl_tex_ = nullptr;
+            md::GpuResourceTracker::Get().OnTextureDestroy();
+            for (int i=0;i<count;++i) md::fs_free(layers[i].buf);
+            free(layers); return false;
+        }
+        SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+        for (int r = first; r < first + n; ++r) {
+            const int i = r / mips_per_layer, m = r % mips_per_layer;
+            const int mw = ref_w >> m > 0 ? ref_w >> m : 1, mh = ref_h >> m > 0 ? ref_h >> m : 1;
             SDL_GPUTextureTransferInfo src = {};
             src.transfer_buffer = tb;
             src.offset          = tb_off;
@@ -250,34 +256,17 @@ bool GpuTexture::InitFromDDSArray(const char* const* paths, int count,
             dst.h         = (Uint32)mh;
             dst.d         = 1;
             SDL_UploadToGPUTexture(cp, &src, &dst, false);
-            tb_off += (uint32_t)mip_sz[m];
-            mw = mw>1?mw/2:1; mh = mh>1?mh/2:1;
+            tb_off += (uint32_t)sizes[(size_t)r];
         }
-    }
-
-    SDL_EndGPUCopyPass(cp);
-    // Bug fix (2026-08-09): was a fire-and-forget SDL_SubmitGPUCommandBuffer
-    // -- callers (TerrainRenderer::InitGroundTextureArray, off the main
-    // thread) treated this function returning as "the texture is ready to
-    // sample", but that only meant the upload was SUBMITTED, not that the
-    // GPU had actually finished writing all layers/mips of this often-
-    // hundreds-of-MB array. A consumer that starts sampling this texture
-    // very soon after (terrain-vt's page-fill compute pass, which begins
-    // dispatching the moment s_master_ready flips true) could read
-    // partially-written/undefined texture memory -- real user report:
-    // sharp-edged, plausible-but-wrong-colored rectangular blocks baked
-    // permanently into a VT atlas slot, non-deterministic (depends on GPU
-    // upload-vs-first-sample timing), self-healing once that slot is later
-    // refilled after the real upload has long since finished. This function
-    // is only ever called from a background loader thread (see this file's
-    // own doc comment on the parallel file-read step) as a one-time,
-    // blocking asset load -- waiting for a real fence here costs nothing a
-    // caller wasn't already implicitly assuming, and makes "this function
-    // returned" an honest guarantee instead of a race.
-    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
-    if (fence) {
-        SDL_WaitForGPUFences(dev, true, &fence, 1);
-        SDL_ReleaseGPUFence(dev, fence);
+        SDL_EndGPUCopyPass(cp);
+        // The fence makes "this function returned" mean "the texture is written": a consumer may sample it right after (a submit alone does not).
+        SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+        if (fence) {
+            SDL_WaitForGPUFences(dev, true, &fence, 1);
+            SDL_ReleaseGPUFence(dev, fence);
+        }
+        first += n;
+        if (first < regions) SDL_Delay(16);   // one piece a frame
     }
     SDL_ReleaseGPUTransferBuffer(dev, tb);
 

@@ -186,5 +186,14 @@ private:
 
 namespace md {
 // The calling thread loads DDS arrays without the JobSystem (whose Submit/Flush are main-thread only): for background loader threads.
+// Such a thread also uploads in pieces of at most kDdsUploadChunk bytes, one command buffer each with a frame's pause between, so the GPU copy does not stall a frame.
 void SetDdsArrayNoJobsThisThread(bool no_jobs);
+constexpr size_t kDdsUploadChunk = 4u << 20;
+// Number of regions, starting at `first`, that go into one upload piece: as many as fit in `cap` bytes, at least one.
+inline int DdsUploadPiece(const size_t* sizes, int n, int first, size_t cap) {
+    if (first >= n) return 0;
+    size_t sum = sizes[first]; int c = 1;
+    while (first + c < n && sum + sizes[first + c] <= cap) sum += sizes[first + c++];
+    return c;
+}
 }   // namespace md
