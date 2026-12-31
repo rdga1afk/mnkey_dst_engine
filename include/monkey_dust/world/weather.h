@@ -134,6 +134,7 @@ struct SkyOutput {
     float cloud_offset = -0.8f, darkness = 0.f;
     float rain = 0.f, wind = 0.f, wetness = 0.f, dust = 0.f, haze = 0.f;   // current weather; rain, dust and haze are scaled by the state strength like the original (wind is the raw record value: the original multiplies by a wind speed it draws, not reproduced)
     float ground_wetness = 0.f;          // what the terrain's "wetness" uniform gets (the exe clamps it at 0 when it applies it)
+    WeatherFog fog;                      // the weather fog at the camera (not drawn yet)
     int group = -1;
 };
 
@@ -146,9 +147,12 @@ public:
     uint64_t Checksum() const;           // current weather per group, time left, the controller (determinism check)
     int GroupAt(float x, float z) const;
     const WeatherDef* CurrentWeather(int group) const;
+    // exe 1409e8f70: the fog of the zones at the 4 points (+-kBlendUnits, +-kBlendUnits), each weighted by the camera's distance to that zone's rectangle
+    WeatherFog FogAt(double minutes, float x, float z) const;
     float Strength(int group) const { return (group >= 0 && group < (int)st_.size()) ? st_[group].strength : 1.f; }
 private:
-    struct State { int season = -1, season_end_day = 0, weather = -1; double end_minute = 0.0; float strength = 1.f; bool changed = false; };
+    struct State { int season = -1, season_end_day = 0, weather = -1; double end_minute = 0.0; float strength = 1.f; bool changed = false; double start_minute = 0.0; WeatherFog fog_from, fog_to; };
+    static WeatherFog GroupFog(const State& s, double minutes);   // exe 1409e8cc0: the change from the previous weather's fog
     void PickWeather(int g, double minutes);
     void StartSeason(int g, int day, double minutes);
     const Data* d_ = nullptr; CrtRand rng_; std::vector<State> st_;

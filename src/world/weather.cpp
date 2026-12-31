@@ -164,12 +164,39 @@ void World::PickWeather(int g, double minutes) {
     st.strength = std::min(std::max(f1 * f2, 0.f), 1.f);
     const int dur = rng_.RangeInt(w.dur_min, w.dur_max < w.dur_min ? w.dur_min : w.dur_max);
     rng_.Next(); if (st.weather < 0) rng_.Next();
+    const bool first = st.weather < 0;
+    st.fog_from = GroupFog(st, minutes);
+    st.fog_to = WeatherFogOf(w, st.strength);
+    if (first) st.fog_from = st.fog_to;
     st.weather = pick; st.changed = true;
+    st.start_minute = minutes;
     st.end_minute = minutes + (double)dur;
     if (w.start_hour != w.end_hour) {
         const double day_end = (std::floor(minutes / 1440.0) * 24.0 + (double)w.end_hour) * 60.0;
         if (day_end < st.end_minute) st.end_minute = day_end;
     }
+}
+
+WeatherFog World::GroupFog(const State& s, double minutes) {
+    const double len = s.end_minute - s.start_minute;
+    return WeatherFogLerp(s.fog_from, s.fog_to, len > 0.0 ? WeatherFogTransition((float)((minutes - s.start_minute) / len)) : 1.f);
+}
+
+WeatherFog World::FogAt(double minutes, float x, float z) const {
+    if (!d_) return WeatherFog();
+    WeatherFog f[4]; float weight[4] = { 0.f, 0.f, 0.f, 0.f };
+    for (int k = 0; k < 4; ++k) {
+        const float px = x + ((k & 1) ? kBlendUnits : -kBlendUnits), pz = z + ((k & 2) ? kBlendUnits : -kBlendUnits);
+        const int zx = std::min(std::max((int)std::floor((px + kZoneOrigin) / kZoneUnits), 0), kZones - 1);
+        const int zz = std::min(std::max((int)std::floor((pz + kZoneOrigin) / kZoneUnits), 0), kZones - 1);
+        const int g = d_->zone_group[zx * kZones + zz];
+        if (g < 0 || g >= (int)st_.size() || st_[g].weather < 0) continue;
+        const float x0 = (float)zx * kZoneUnits - kZoneOrigin, z0 = (float)zz * kZoneUnits - kZoneOrigin;
+        const float ox = x < x0 ? x0 - x : (x > x0 + kZoneUnits ? x - x0 - kZoneUnits : 0.f);
+        const float oz = z < z0 ? z0 - z : (z > z0 + kZoneUnits ? z - z0 - kZoneUnits : 0.f);
+        f[k] = GroupFog(st_[g], minutes); weight[k] = WeatherFogRegionWeight(ox * ox + oz * oz);
+    }
+    return WeatherFogMix(f, weight, 4);
 }
 
 void World::StartSeason(int g, int day, double minutes) {
@@ -217,6 +244,7 @@ void World::Update(double minutes, float dt, float x, float z) {
     out_.cloud_offset = out_.clouds_w * 1.4f - 0.8f;
     out_.darkness = std::pow(Saturate(out_.clouds_w - 0.5f), 0.3f);
     out_.group = g;
+    out_.fog = FogAt(minutes, x, z);
     if (w) { const float k = Strength(g); out_.rain = RainStep(w->rain, k); out_.wind = w->wind; out_.wetness = w->wetness; out_.dust = DustStep(out_.dust, w->dust * k, dt); out_.haze = w->haze * k; }
     out_.ground_wetness = WetnessStep(out_.ground_wetness, out_.wetness, dt);   // exe 1409ea5b3: the ground follows the weather's wetness (the stored value is not clamped; the exe clamps it when it applies it)
     last_x_ = x; last_z_ = z; started_ = true;
