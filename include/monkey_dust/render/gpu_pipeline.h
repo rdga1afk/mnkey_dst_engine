@@ -51,6 +51,8 @@ public:
         int                  stencil_mode = 0;
     };
 
+    // Key of the pipeline object cache. The shader's identity is its SPIR-V file when one is given, else its name.
+    static uint32_t CacheKey(const Desc& desc, uint32_t raster_bits);
     bool Create(const Desc& desc);
     void Destroy();
     // Re-read SPV from disk and recreate pipeline. Safe to call mid-frame on next frame boundary.
