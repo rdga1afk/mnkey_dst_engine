@@ -281,7 +281,7 @@ void PropRenderer::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cm
     }
 }
 
-void PropRenderer::BeginInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const GpuStaticBuffer& inst, const float* vp16, const float* sun32, bool samplers, bool sun_ubo) {
+void PropRenderer::BeginInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const GpuStaticBuffer& inst, const float* vp16, const float* sun32, bool samplers, bool sun_ubo, bool three_samplers) {
     if (!mesh_.loaded || !pipe.SDLPipeline() || !mesh_.vbo.SDLBuffer() || !mesh_.ibo.SDLBuffer() || !inst.SDLBuffer()) return;
     GpuPassView pv = GpuPassView::FromRaw(rp, cmd);
     pv.BindPipeline(&pipe);
@@ -289,7 +289,7 @@ void PropRenderer::BeginInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHan
     pv.BindVertexBufferAt(1, &inst);
     pv.BindIndexBuffer(&mesh_.ibo, mesh_.indices_u16 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT);
     PropTexShared& pt = PropTexShared::Get();
-    if (samplers && triplanar_) {
+    if (samplers && triplanar_ && !three_samplers) {
         const GpuTexture& nm = shared_normal_ ? *shared_normal_ : SharedFlatNormal();
         SDL_GPUTextureSamplerBinding sb[2] = { { CustomTex().SDLTexture(), CustomTex().SDLSampler() }, { nm.SDLTexture(), nm.SDLSampler() } };
         pv.BindFragmentSamplers(0, sb, 2);

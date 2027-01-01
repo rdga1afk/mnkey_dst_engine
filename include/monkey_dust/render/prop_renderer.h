@@ -38,6 +38,7 @@ public:
     void Shutdown();
 
     bool IsReady() const { return mesh_.loaded; }
+    float Radius() const { return mesh_.radius; }
 
     // Draw N instances inside an already-open render pass.
     // positions_xyz: float array [count * 3], each triple is (x, y, z) world pos.
@@ -76,7 +77,7 @@ public:
     // #119 spike: instanced draws. BeginInstanced binds `pipe` (hub_inst.vert + prop.frag: vertex slot 0 = this mesh, slot 1 = `inst`, 8 floats per instance:
     // position xyz + scale, quaternion xyzw), the mesh index buffer, the rock / vegetation / own textures and the sun UBO; DrawInstancedRange then draws instances
     // [first, first + count) of `inst` (one call per run of visible tiles).
-    void BeginInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const GpuStaticBuffer& inst, const float* vp16, const float* sun32, bool samplers = true, bool sun_ubo = true);
+    void BeginInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const GpuStaticBuffer& inst, const float* vp16, const float* sun32, bool samplers = true, bool sun_ubo = true, bool three_samplers = false);   // three_samplers: a triplanar mesh binds the usual three too, its own texture at slot 2
     void DrawInstancedRange(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, uint32_t first, uint32_t count);
 private:
     bool FinishInit();

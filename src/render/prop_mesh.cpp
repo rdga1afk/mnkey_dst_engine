@@ -256,13 +256,16 @@ bool PropMesh::LoadGLB(const char* path, float layer) {
 bool PropMesh::LoadFromArrays(const PropVertex* verts, uint32_t vert_count, const uint32_t* idx, uint32_t idx_count) {
     loaded = false;
     if (!verts || !idx || vert_count == 0 || idx_count == 0) return false;
-    float y_min = verts[0].y, y_max = verts[0].y;
-    for (uint32_t i = 1; i < vert_count; ++i) {
+    float y_min = verts[0].y, y_max = verts[0].y, r2 = 0.f;
+    for (uint32_t i = 0; i < vert_count; ++i) {
+        const float d2 = verts[i].x * verts[i].x + verts[i].y * verts[i].y + verts[i].z * verts[i].z;
+        if (d2 > r2) r2 = d2;
         if (verts[i].y < y_min) y_min = verts[i].y;
         if (verts[i].y > y_max) y_max = verts[i].y;
     }
     aabb_y_min = y_min;
     aabb_y_max = y_max;
+    radius = sqrtf(r2);
     vbo.Init(0x8892u, verts, vert_count * (uint32_t)sizeof(PropVertex));
     indices_u16 = (vert_count <= 65535u);
     index_count = idx_count;

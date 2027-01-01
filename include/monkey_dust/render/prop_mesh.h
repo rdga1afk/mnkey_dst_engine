@@ -40,6 +40,7 @@ public:
     bool            indices_u16 = true;
     float           aabb_y_min  = 0.0f;  // model-space Y extent (for animation)
     float           aabb_y_max  = 1.0f;
+    float           radius      = 0.0f;  // bounding radius about the model origin (LoadFromArrays only; 0 = unknown)
 
     // Real per-mesh diffuse texture, decoded from the primitive material's
     // embedded base-color image (asset pipeline Phase 2/4 gap — see

@@ -1,5 +1,6 @@
 #include <monkey_dust/render/ground_slot.h>
 #include <monkey_dust/world/feature_scatter.h>
+#include <monkey_dust/render/gpu_pass_view.h>
 #include <monkey_dust/io/data_files.h>
 #include <monkey_dust/platform/md_log.h>
 #include <monkey_dust/io/fcs_gamedata.h>
@@ -179,6 +180,7 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
         pl.mode = (int8_t)mode;
     }
     fclose(f);
+    BuildInstances();
 
     {   // #176: pipeline of the TERRAIN-mode features (terrain G-buffer: feature_gbuf.vert + terrain_gbuffer_mini.frag, R16G16B16A16_UINT target)
         GpuPipeline::Desc pd;
@@ -203,6 +205,59 @@ void FeatureScatterSystem::Shutdown() {
     for (int i = 0; i < mesh_count_; ++i) renderers_[i].Shutdown();
     mesh_count_ = 0;
     placement_count_ = 0;
+    inst_.Shutdown();
+}
+
+void FeatureScatterSystem::BuildInstances() {
+    static float data[MAX_PLACEMENTS * 8];
+    int n = 0;
+    for (int m = 0; m < mesh_count_; ++m) {
+        inst_first_[m] = n;
+        for (int i = 0; i < placement_count_; ++i) {
+            const Placement& pl = placements_[i];
+            if (pl.mesh_idx != m || pl.mode == 2) continue;
+            float* d = data + n * 8;
+            d[0] = pl.x; d[1] = pl.y; d[2] = pl.z; d[3] = 1.0f;
+            d[4] = pl.qx; d[5] = pl.qy; d[6] = pl.qz; d[7] = (fabsf(pl.qw) > 0.0001f) ? pl.qw : 1.0f;
+            inst_place_[n++] = (int16_t)i;
+        }
+        inst_count_[m] = n - inst_first_[m];
+    }
+    if (n > 0) inst_.Init(0x8892u, data, (uint32_t)(n * 8 * sizeof(float)));
+}
+
+int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const void* vs_block, uint32_t vs_size,
+                                        const float* vp16, float cam_x, float cam_z, float radius, const float* fr) {
+    if (!inst_.SDLBuffer()) return 0;
+    float pn[4][4];
+    if (fr) for (int p = 0; p < 4; ++p) {
+        float l = sqrtf(fr[p*4] * fr[p*4] + fr[p*4+1] * fr[p*4+1] + fr[p*4+2] * fr[p*4+2]); if (l < 1e-6f) l = 1.f;
+        for (int k = 0; k < 4; ++k) pn[p][k] = fr[p*4+k] / l;
+    }
+    const float r2 = radius * radius;
+    int drawn = 0;
+    for (int m = 0; m < mesh_count_; ++m) {
+        const float rad = renderers_[m].Radius();
+        bool begun = false;
+        int run_first = 0, run_count = 0;
+        auto emit = [&]() { if (run_count > 0) { renderers_[m].DrawInstancedRange(rp, cmd, (uint32_t)run_first, (uint32_t)run_count); drawn += run_count; } run_count = 0; };
+        for (int k = inst_first_[m]; k < inst_first_[m] + inst_count_[m]; ++k) {
+            const Placement& pl = placements_[inst_place_[k]];
+            const float dx = pl.x - cam_x, dz = pl.z - cam_z;
+            bool out = dx * dx + dz * dz > r2;
+            if (!out && fr && rad > 0.f) for (int p = 0; p < 4; ++p) if (pn[p][0] * pl.x + pn[p][1] * pl.y + pn[p][2] * pl.z + pn[p][3] < -rad) { out = true; break; }
+            if (out) { emit(); continue; }
+            if (!begun) {
+                renderers_[m].BeginInstanced(rp, cmd, pipe, inst_, vp16, nullptr, true, false, true);
+                if (vs_block) GpuPassView::FromRaw(rp, cmd).PushVertexUniforms(0, vs_block, vs_size);
+                begun = true;
+            }
+            if (run_count == 0) run_first = k;
+            ++run_count;
+        }
+        emit();
+    }
+    return drawn;
 }
 
 void FeatureScatterSystem::Draw(

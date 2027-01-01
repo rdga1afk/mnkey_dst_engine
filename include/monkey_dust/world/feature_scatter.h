@@ -55,6 +55,11 @@ public:
         float        cam_z,
         float        radius);
 
+    // The placements of Draw without the TERRAIN-mode ones, with a caller's instanced pipeline (three samplers, the vertex block pushed to slot 0) and an extra test
+    // of each object's sphere against frustum16 (MdCamera::FrustumPlanes, 4 side planes; nullptr: none). Returns the number of objects drawn.
+    int DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const void* vs_block, uint32_t vs_size,
+                      const float* vp16, float cam_x, float cam_z, float radius, const float* frustum16);
+
 private:
     struct Placement {
         int16_t mesh_idx;
@@ -70,6 +75,11 @@ private:
 
     Placement placements_[MAX_PLACEMENTS];
     int       placement_count_ = 0;
+
+    void BuildInstances();
+    GpuStaticBuffer inst_;   // 8 floats per object (position, scale 1, quaternion), grouped by mesh; inst_place_[i] = its placement
+    int16_t inst_place_[MAX_PLACEMENTS] = {};
+    int inst_first_[MAX_MESHES] = {}, inst_count_[MAX_MESHES] = {};
 
     bool terrain_in_gbuf_ = true;   // default on: #176 (Gates-approved)
     GpuPipeline gbuf_pipeline_;
