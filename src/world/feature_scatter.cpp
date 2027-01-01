@@ -70,7 +70,7 @@ int FeatureScatterSystem::FindOrSkipMesh(const char* kenshi_mesh_path) const {
 }
 
 // features.dat (magic MF01) + the item each record names -> the placement text Init reads (private/md_features_parse.py --export, now at run time)
-std::string BuildFeatureScatterText(const std::string& kenshi_dir) {
+std::string BuildFeatureScatterText(const std::string& kenshi_dir, std::vector<FeatureExtra>* extra) {
     std::ifstream in(kenshi_dir + "/data/newland/land/features.dat", std::ios::binary);
     if (!in) return "";
     const std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -95,7 +95,7 @@ std::string BuildFeatureScatterText(const std::string& kenshi_dir) {
     md::fcs::Install inst(kenshi_dir); md::fcs::LoadOrder order; md::fcs::Error err; md::fcs::GameDataContainer gd;
     if (!inst.LoadOrderFor(order, err) || !gd.Load(order, err)) return "";
     // MapFeatureMode: world units are 0.1 m, world origin (14745.6, 14745.6) m (#176)
-    std::string out = "# game/data/features_scatter.txt -- built at run time from features.dat\n# mesh_path|x|y|z|sx|sy|sz|qw|qx|qy|qz|texture_mode (2 = TERRAIN)|texture map|tile X|normal map|alpha threshold|tile Y\n";
+    std::string out = "# game/data/features_scatter.txt -- built at run time from features.dat\n# mesh_path|x|y|z|sx|sy|sz|qw|qx|qy|qz|texture_mode (2 = TERRAIN)|texture map|tile X|normal map (mode 1 = triplanar)\n";
     char buf[768];
     for (const Rec& r : recs) {
         const md::fcs::GameData* g = gd.Get(r.name);
@@ -108,9 +108,10 @@ std::string BuildFeatureScatterText(const std::string& kenshi_dir) {
         float tile = 0; auto tl = g->floats.find("tile X"); if (tl != g->floats.end()) tile = tl->second;
         float tile_y = 0; auto ty = g->floats.find("tile Y"); if (ty != g->floats.end()) tile_y = ty->second;
         int alpha = 0; auto at = g->ints.find("alpha threshold"); if (at != g->ints.end()) alpha = at->second;
-        snprintf(buf, sizeof buf, "%s|%.3f|%.3f|%.3f|%.4f|%.4f|%.4f|%.6f|%.6f|%.6f|%.6f|%d|%s|%.1f|%s|%d|%.1f\n", mesh.c_str(),
+        snprintf(buf, sizeof buf, "%s|%.3f|%.3f|%.3f|%.4f|%.4f|%.4f|%.6f|%.6f|%.6f|%.6f|%d|%s|%.1f|%s\n", mesh.c_str(),
                  (double)r.v[0] / 10.0 + 14745.6, (double)r.v[1] / 10.0, (double)r.v[2] / 10.0 + 14745.6,
-                 (double)r.v[3], (double)r.v[4], (double)r.v[5], (double)r.v[6], (double)r.v[7], (double)r.v[8], (double)r.v[9], mode, tex.c_str(), (double)tile, nmap.c_str(), alpha, (double)tile_y);
+                 (double)r.v[3], (double)r.v[4], (double)r.v[5], (double)r.v[6], (double)r.v[7], (double)r.v[8], (double)r.v[9], mode, tex.c_str(), (double)tile, nmap.c_str());
+        if (extra) extra->push_back({ alpha, tile_y });
         out += buf;
     }
     return out;
@@ -130,8 +131,9 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
     const std::string dev_scatter = md::DevFile(scatter_path);   // a pre-built placement file only in development (MD_DEV_FILES=1)
     FILE* f = dev_scatter.empty() ? nullptr : fopen(dev_scatter.c_str(), "r");
     std::string generated;
+    std::vector<FeatureExtra> extra;   // empty with a pre-built file: no cut-out, tile Y = tile X
     if (!f) {   // the release has no committed placement file: build it from the install
-        generated = BuildFeatureScatterText(md::KenshiDir());
+        generated = BuildFeatureScatterText(md::KenshiDir(), &extra);
         if (!generated.empty()) f = fmemopen((void*)generated.data(), generated.size(), "r");
     }
     if (!f) {
@@ -140,8 +142,10 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
     }
 
     char line[512];
+    size_t row = 0;
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\0') continue;
+        const size_t this_row = row++;
 
         char mesh_path[256];
         float x, y, z, sx, sy, sz, qw, qx, qy, qz;
@@ -161,13 +165,15 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
                    &x, &y, &z, &sx, &sy, &sz, &qw, &qx, &qy, &qz, &mode) < 10) {
             continue;
         }
-        // optional tail: |texture map|tile X|normal map|alpha threshold|tile Y
-        char tail[5][256] = {};
+        // optional tail: |texture map|tile X|normal map
+        char tail[3][256] = {};
         { const char* q = p; for (int k = 0; k < 11 && q; ++k) { q = strchr(q, '|'); if (q) ++q; }
-          for (int k = 0; k < 5 && q; ++k) { const size_t l = strcspn(q, "|\r\n"); if (l < sizeof tail[k]) { memcpy(tail[k], q, l); tail[k][l] = '\0'; } q = q[l] == '|' ? q + l + 1 : nullptr; } }
+          for (int k = 0; k < 3 && q; ++k) { const size_t l = strcspn(q, "|\r\n"); if (l < sizeof tail[k]) { memcpy(tail[k], q, l); tail[k][l] = '\0'; } q = q[l] == '|' ? q + l + 1 : nullptr; } }
         const char* tex_path = tail[0]; const char* nm_path = tail[2];
-        const float tile = (float)atof(tail[1]), tile_y = (float)atof(tail[4]);
-        const FeatureMaterial mat = FeatureMaterialFor(mode, tex_path[0] != 0, nm_path[0] != 0, tile, atoi(tail[3]));
+        const float tile = (float)atof(tail[1]);
+        const FeatureExtra ex = this_row < extra.size() ? extra[this_row] : FeatureExtra{ 0, tile };
+        const float tile_y = ex.tile_y;
+        const FeatureMaterial mat = FeatureMaterialFor(mode, tex_path[0] != 0, nm_path[0] != 0, tile, ex.alpha_threshold);
         const bool triplanar = mat.kind == FeatureMaterial::TRIPLANAR;
 
         if (placement_count_ >= MAX_PLACEMENTS) {

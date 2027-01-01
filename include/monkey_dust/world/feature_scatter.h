@@ -15,11 +15,14 @@
 #include <monkey_dust/render/prop_renderer.h>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <SDL3/SDL_gpu.h>
 
 // The placement text (same lines as game/data/features_scatter.txt) built from the install's features.dat and game data; "" when the install lacks them.
-std::string BuildFeatureScatterText(const std::string& kenshi_dir);
+// `extra`, when given, gets one entry per placement line: the record fields the text does not carry.
+struct FeatureExtra { int alpha_threshold; float tile_y; };
+std::string BuildFeatureScatterText(const std::string& kenshi_dir, std::vector<FeatureExtra>* extra = nullptr);
 
 // Which texture a MAP_FEATURES record gets, by its `texture mode` (exe 140843920: 1 triplanar, 2 terrain, 3 dual texture, 4 foliage, 5 dual triplanar).
 // Of the two dual modes only the first map is drawn. layer = the value the prop programs read from the vertex.
