@@ -262,11 +262,11 @@ void PropRenderer::SetLods(const uint32_t* first, const uint32_t* count, int lev
     for (int k = 0; k < lod_n_; ++k) { lod_first_[k] = first[k]; lod_count_[k] = count[k]; }
 }
 
-void PropRenderer::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const float* positions_xyz, const float* quats_xyzw, int count, const float* vp16, const float* scales, const float* slots) {
+void PropRenderer::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const float* positions_xyz, const float* quats_xyzw, int count, const float* vp16, const float* scales, const float* slots, bool bind_pipe) {
     if (!mesh_.loaded || count <= 0 || !pipe.SDLPipeline()) return;
     if (!mesh_.vbo.SDLBuffer() || !mesh_.ibo.SDLBuffer()) return;
     GpuPassView pv = GpuPassView::FromRaw(rp, cmd);
-    pv.BindPipeline(&pipe);
+    if (bind_pipe) pv.BindPipeline(&pipe);
     pv.BindVertexBuffer(&mesh_.vbo);
     pv.BindIndexBuffer(&mesh_.ibo, mesh_.indices_u16 ? SDL_GPU_INDEXELEMENTSIZE_16BIT : SDL_GPU_INDEXELEMENTSIZE_32BIT);
     struct alignas(16) FeatureVertUBO { float vp[16]; float pos_scale[4]; float quat[4]; float slot[4]; } u;
