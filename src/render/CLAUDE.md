@@ -31,7 +31,7 @@ SSBO) послідовно від 0, без розривів між катего
 
 ## Intel HD 520 — ПЕРЕВІРЯТИ ПЕРЕД КОЖНИМ GPU PR
 Повний чеклист: `cat CLAUDE.md` (корінь) §Intel HD 520. Найкритичніше:
-- Depth format ТІЛЬКИ `D32_FLOAT` — `D24_UNORM` = GPU hang (Gen9 ANV).
+- Depth format тільки float (`D32_FLOAT` / `D32_FLOAT_S8_UINT`) — `D24_UNORM` = GPU hang (Gen9 ANV).
 - `texture(..., lod_bias>0)` = GPU hang (i915 ecode 9:1:85dffffb).
 - `frag_uniform_bufs` МУСИТЬ = кількості `set=3 binding=N` у SPIR-V —
   розбіжність = silent garbage → NaN → білі фрагменти.
