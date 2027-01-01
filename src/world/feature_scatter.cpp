@@ -2,6 +2,8 @@
 #include <monkey_dust/world/feature_scatter.h>
 #include <monkey_dust/render/gpu_pass_view.h>
 #include <monkey_dust/io/data_files.h>
+#include <monkey_dust/io/kenshi_resources.h>
+#include <filesystem>
 #include <monkey_dust/platform/md_log.h>
 #include <monkey_dust/io/fcs_gamedata.h>
 #include <monkey_dust/io/kenshi_dir.h>
@@ -44,6 +46,21 @@ static void s_sanitize(const char* kenshi_path, char* out, int out_sz) {
     out[n] = '\0';
 }
 
+// A record's texture with its mip chain; like Ogre, a name the stored path does not lead to is looked up anywhere under data/.
+static const GpuTexture* Texture(const char* stored) {
+    static md::KenshiResources res; static bool indexed = false;
+    std::string file = md::KenshiDir() + "/" + md::NormalizeKenshiPath(stored);
+    if (!std::filesystem::exists(file)) {
+        if (!indexed) { res.Index(md::KenshiDir()); indexed = true; }
+        file = res.Path(stored);
+    }
+    GpuSamplerDesc sd = GpuSamplerDesc::Default();
+    sd.gen_mipmap = true;   // sampler max_lod: without it only mip 0 is read
+    const GpuTexture* t = file.empty() ? nullptr : AssetCache::Get().GetOrLoadDDS2D(file.c_str(), sd);
+    if (!t) MD_LOG(MD_LOG_WARNING, "[FeatureScatter] texture not loaded: %s", stored);
+    return t;
+}
+
 int FeatureScatterSystem::FindOrSkipMesh(const char* kenshi_mesh_path) const {
     char name[64];
     s_sanitize(kenshi_mesh_path, name, sizeof(name));
@@ -78,7 +95,7 @@ std::string BuildFeatureScatterText(const std::string& kenshi_dir) {
     md::fcs::Install inst(kenshi_dir); md::fcs::LoadOrder order; md::fcs::Error err; md::fcs::GameDataContainer gd;
     if (!inst.LoadOrderFor(order, err) || !gd.Load(order, err)) return "";
     // MapFeatureMode: world units are 0.1 m, world origin (14745.6, 14745.6) m (#176)
-    std::string out = "# game/data/features_scatter.txt -- built at run time from features.dat\n# mesh_path|x|y|z|sx|sy|sz|qw|qx|qy|qz|texture_mode (2 = TERRAIN)|texture map|tile X|normal map (mode 1 = triplanar)\n";
+    std::string out = "# game/data/features_scatter.txt -- built at run time from features.dat\n# mesh_path|x|y|z|sx|sy|sz|qw|qx|qy|qz|texture_mode (2 = TERRAIN)|texture map|tile X|normal map|alpha threshold|tile Y\n";
     char buf[768];
     for (const Rec& r : recs) {
         const md::fcs::GameData* g = gd.Get(r.name);
@@ -89,13 +106,25 @@ std::string BuildFeatureScatterText(const std::string& kenshi_dir) {
         std::string tex; auto tf = g->files.find("texture map"); if (tf != g->files.end()) tex = tf->second;
         std::string nmap; auto nf = g->files.find("normal map"); if (nf != g->files.end()) nmap = nf->second;
         float tile = 0; auto tl = g->floats.find("tile X"); if (tl != g->floats.end()) tile = tl->second;
-        snprintf(buf, sizeof buf, "%s|%.3f|%.3f|%.3f|%.4f|%.4f|%.4f|%.6f|%.6f|%.6f|%.6f|%d|%s|%.1f|%s\n", mesh.c_str(),
+        float tile_y = 0; auto ty = g->floats.find("tile Y"); if (ty != g->floats.end()) tile_y = ty->second;
+        int alpha = 0; auto at = g->ints.find("alpha threshold"); if (at != g->ints.end()) alpha = at->second;
+        snprintf(buf, sizeof buf, "%s|%.3f|%.3f|%.3f|%.4f|%.4f|%.4f|%.6f|%.6f|%.6f|%.6f|%d|%s|%.1f|%s|%d|%.1f\n", mesh.c_str(),
                  (double)r.v[0] / 10.0 + 14745.6, (double)r.v[1] / 10.0, (double)r.v[2] / 10.0 + 14745.6,
-                 (double)r.v[3], (double)r.v[4], (double)r.v[5], (double)r.v[6], (double)r.v[7], (double)r.v[8], (double)r.v[9], mode, tex.c_str(), (double)tile, nmap.c_str());
+                 (double)r.v[3], (double)r.v[4], (double)r.v[5], (double)r.v[6], (double)r.v[7], (double)r.v[8], (double)r.v[9], mode, tex.c_str(), (double)tile, nmap.c_str(), alpha, (double)tile_y);
         out += buf;
     }
     return out;
 }
+
+FeatureMaterial FeatureMaterialFor(int mode, bool has_texture, bool has_normal_map, float tile_x, int alpha_threshold) {
+    if (!has_texture || mode == 2) return { FeatureMaterial::GENERIC, 0.0f };   // TERRAIN takes the ground's textures (DrawGbuf)
+    if (mode == 1 || mode == 5) return tile_x > 0.0f ? FeatureMaterial{ FeatureMaterial::TRIPLANAR, 4.0f + tile_x * 0.001f } : FeatureMaterial{ FeatureMaterial::GENERIC, 0.0f };
+    if (mode == 4 && alpha_threshold > 0 && has_normal_map)   // the cut-out mask is the normal map's alpha (objects.hlsl TRANSPARENCY)
+        return { FeatureMaterial::OWN_CUT, 2.0f + (float)(alpha_threshold > 255 ? 255 : alpha_threshold) / 255.0f };
+    return { FeatureMaterial::OWN, 2.0f };
+}
+
+float FeatureScatterSystem::Placement::Scale() const { return cbrtf(fabsf(sx * sy * sz)); }
 
 bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) {
     const std::string dev_scatter = md::DevFile(scatter_path);   // a pre-built placement file only in development (MD_DEV_FILES=1)
@@ -132,12 +161,14 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
                    &x, &y, &z, &sx, &sy, &sz, &qw, &qx, &qy, &qz, &mode) < 10) {
             continue;
         }
-        // optional tail: |texture map|tile X (texture mode 1 = Triplanar: the record's own texture, projected from the world position, tiling = tile X)
-        char tex_path[256] = "", nm_path[256] = ""; float tile = 0.f;
+        // optional tail: |texture map|tile X|normal map|alpha threshold|tile Y
+        char tail[5][256] = {};
         { const char* q = p; for (int k = 0; k < 11 && q; ++k) { q = strchr(q, '|'); if (q) ++q; }
-          if (q) { const char* e = strchr(q, '|'); if (e && (size_t)(e - q) < sizeof tex_path) { memcpy(tex_path, q, (size_t)(e - q)); tex_path[e - q] = '\0'; tile = (float)atof(e + 1);
-              const char* n = strchr(e + 1, '|'); if (n) { ++n; size_t l = strcspn(n, "\r\n"); if (l < sizeof nm_path) { memcpy(nm_path, n, l); nm_path[l] = '\0'; } } } } }
-        const bool triplanar = mode == 1 && tex_path[0] && tile > 0.f;
+          for (int k = 0; k < 5 && q; ++k) { const size_t l = strcspn(q, "|\r\n"); if (l < sizeof tail[k]) { memcpy(tail[k], q, l); tail[k][l] = '\0'; } q = q[l] == '|' ? q + l + 1 : nullptr; } }
+        const char* tex_path = tail[0]; const char* nm_path = tail[2];
+        const float tile = (float)atof(tail[1]), tile_y = (float)atof(tail[4]);
+        const FeatureMaterial mat = FeatureMaterialFor(mode, tex_path[0] != 0, nm_path[0] != 0, tile, atoi(tail[3]));
+        const bool triplanar = mat.kind == FeatureMaterial::TRIPLANAR;
 
         if (placement_count_ >= MAX_PLACEMENTS) {
             MD_LOG(MD_LOG_WARNING, "[FeatureScatter] MAX_PLACEMENTS (%d) hit, dropping remaining rows", MAX_PLACEMENTS);
@@ -156,17 +187,23 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
             snprintf(glb_path, sizeof(glb_path), "%s/%s.glb", mesh_dir, name);
             mesh_idx = mesh_count_;
             // the converted .glb when it is there, else the install's own .mesh (units 0.1 m -> scale 0.1, as tools/md_convert_features.py)
+            PropRenderer& r = renderers_[mesh_idx];
+            const bool own = mat.kind == FeatureMaterial::OWN || mat.kind == FeatureMaterial::OWN_CUT;
+            const bool tiled = own && tile > 0.f && tile_y > 0.f;   // either 0: no tiling, as the object material builder (exe 140841a50)
+            cut_tex_[mesh_idx] = nullptr;
+            if (mat.kind == FeatureMaterial::OWN_CUT) {
+                if (const GpuTexture* n = Texture(nm_path)) { cut_tex_[mesh_idx] = n; r.SetNormalAlphaCut(n); }
+            }
+            const float layer = triplanar || own ? (mat.kind == FeatureMaterial::OWN_CUT && !cut_tex_[mesh_idx] ? 2.0f : mat.layer) : 0.f;
             const std::string dev_glb = md::DevFile(glb_path);
-            if (!(!dev_glb.empty() && renderers_[mesh_idx].Init(dev_glb.c_str())) && !(renderers_[mesh_idx].SetTriplanar(triplanar), renderers_[mesh_idx].InitFromOgreMesh(mesh_path, 0.1f, triplanar ? 4.0f + tile * 0.001f : 0.f))) {
+            r.SetTriplanar(triplanar);
+            if (!(!dev_glb.empty() && r.Init(dev_glb.c_str())) && !r.InitFromOgreMesh(mesh_path, 0.1f, layer, tiled ? tile : 1.f, tiled ? tile_y : 1.f)) {
                 MD_LOG(MD_LOG_WARNING, "[FeatureScatter] failed to load %s (from %s) — skipping its placements", glb_path, mesh_path);
                 continue; // don't reserve a mesh slot for a mesh that failed to load
             }
-            if (triplanar) {
-                static GpuSamplerDesc sd = GpuSamplerDesc::Default();
-                const std::string tp = md::KenshiDir() + "/" + md::NormalizeKenshiPath(tex_path);
-                if (GpuTexture* t = AssetCache::Get().GetOrLoadDDS2D(tp.c_str(), sd)) renderers_[mesh_idx].SetSharedTexture(t);
-                if (nm_path[0]) { const std::string np = md::KenshiDir() + "/" + md::NormalizeKenshiPath(nm_path); if (GpuTexture* t = AssetCache::Get().GetOrLoadDDS2D(np.c_str(), sd)) renderers_[mesh_idx].SetNormalTexture(t); }
-                else MD_LOG(MD_LOG_WARNING, "[FeatureScatter] triplanar texture not loaded: %s", tp.c_str());
+            if (triplanar || own) {
+                if (const GpuTexture* t = Texture(tex_path)) r.SetSharedTexture(t);
+                if (triplanar && nm_path[0]) { if (const GpuTexture* t = Texture(nm_path)) r.SetNormalTexture(t); }
             }
             strncpy(mesh_names_[mesh_idx], name, sizeof(mesh_names_[mesh_idx]) - 1);
             ++mesh_count_;
@@ -217,7 +254,7 @@ void FeatureScatterSystem::BuildInstances() {
             const Placement& pl = placements_[i];
             if (pl.mesh_idx != m || pl.mode == 2) continue;
             float* d = data + n * 8;
-            d[0] = pl.x; d[1] = pl.y; d[2] = pl.z; d[3] = 1.0f;
+            d[0] = pl.x; d[1] = pl.y; d[2] = pl.z; d[3] = pl.Scale();
             d[4] = pl.qx; d[5] = pl.qy; d[6] = pl.qz; d[7] = (fabsf(pl.qw) > 0.0001f) ? pl.qw : 1.0f;
             inst_place_[n++] = (int16_t)i;
         }
@@ -226,7 +263,7 @@ void FeatureScatterSystem::BuildInstances() {
     if (n > 0) inst_.Init(0x8892u, data, (uint32_t)(n * 8 * sizeof(float)));
 }
 
-int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const void* vs_block, uint32_t vs_size,
+int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, GpuPipeline* cut, const void* vs_block, uint32_t vs_size,
                                         const float* vp16, float cam_x, float cam_z, float radius, const float* fr) {
     if (!inst_.SDLBuffer()) return 0;
     float pn[4][4];
@@ -245,10 +282,12 @@ int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBuf
             const Placement& pl = placements_[inst_place_[k]];
             const float dx = pl.x - cam_x, dz = pl.z - cam_z;
             bool out = dx * dx + dz * dz > r2;
-            if (!out && fr && rad > 0.f) for (int p = 0; p < 4; ++p) if (pn[p][0] * pl.x + pn[p][1] * pl.y + pn[p][2] * pl.z + pn[p][3] < -rad) { out = true; break; }
+            const float rs = rad * pl.Scale();
+            if (!out && fr && rad > 0.f) for (int p = 0; p < 4; ++p) if (pn[p][0] * pl.x + pn[p][1] * pl.y + pn[p][2] * pl.z + pn[p][3] < -rs) { out = true; break; }
             if (out) { emit(); continue; }
             if (!begun) {
-                renderers_[m].BeginInstanced(rp, cmd, pipe, inst_, vp16, nullptr, true, false, true);
+                renderers_[m].BeginInstanced(rp, cmd, cut && cut_tex_[m] ? *cut : pipe, inst_, vp16, nullptr, true, false, true);
+                if (cut && cut_tex_[m]) { const SDL_GPUTextureSamplerBinding nb = { cut_tex_[m]->SDLTexture(), cut_tex_[m]->SDLSampler() }; SDL_BindGPUFragmentSamplers(rp, 3, &nb, 1); }
                 if (vs_block) GpuPassView::FromRaw(rp, cmd).PushVertexUniforms(0, vs_block, vs_size);
                 begun = true;
             }
@@ -276,17 +315,10 @@ void FeatureScatterSystem::Draw(
     // fixed buffers (would be ~1.8MB of mostly-unused BSS) and any malloc.
     static float pos_buf[MAX_DRAW_BATCH * 3];
     static float quat_buf[MAX_DRAW_BATCH * 4];
+    static float scale_buf[MAX_DRAW_BATCH];
 
     for (int m = 0; m < mesh_count_; ++m) {
         int n = 0;
-        // Uniform scale doesn't vary per mesh type here (each instance's
-        // own non-uniform sx/sy/sz is baked into pos via the mesh's own
-        // vertex data scale at conversion time for the common (1,1,1)
-        // case; per-instance non-uniform scale beyond that is rare enough
-        // in the real data — per the parser's own doc comment — that
-        // PropRenderer's single per-call `scale` uniform is left at 1.0
-        // and non-uniform outliers render at their nearest uniform
-        // approximation rather than needing a 4th per-instance array).
         for (int i = 0; i < placement_count_ && n < MAX_DRAW_BATCH; ++i) {
             const Placement& pl = placements_[i];
             if (pl.mesh_idx != m) continue;
@@ -300,6 +332,7 @@ void FeatureScatterSystem::Draw(
             quat_buf[n * 4 + 1] = pl.qy;
             quat_buf[n * 4 + 2] = pl.qz;
             quat_buf[n * 4 + 3] = (fabsf(pl.qw) > 0.0001f) ? pl.qw : 1.0f; // never let w==0 slip through (shader's "unused" sentinel)
+            scale_buf[n] = pl.Scale();
             ++n;
         }
         if (n == 0) continue;
@@ -307,7 +340,7 @@ void FeatureScatterSystem::Draw(
             rp, cmd,
             pos_buf, n, vp16, sun32, /*scale=*/1.0f,
             /*anim_mode=*/0.0f, /*anim_time=*/0.0f,
-            /*normals_xyz=*/nullptr, /*quats_xyzw=*/quat_buf);
+            /*normals_xyz=*/nullptr, /*quats_xyzw=*/quat_buf, scale_buf);
     }
 }
 
@@ -317,6 +350,7 @@ void FeatureScatterSystem::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferH
     static float pos_buf[MAX_DRAW_BATCH * 3];
     static float quat_buf[MAX_DRAW_BATCH * 4];
     static float slot_buf[MAX_DRAW_BATCH];
+    static float scale_buf[MAX_DRAW_BATCH];
     for (int m = 0; m < mesh_count_; ++m) {
         int n = 0;
         for (int i = 0; i < placement_count_ && n < MAX_DRAW_BATCH; ++i) {
@@ -328,8 +362,9 @@ void FeatureScatterSystem::DrawGbuf(SDL_GPURenderPass* rp, md::GpuCommandBufferH
             quat_buf[n * 4] = pl.qx; quat_buf[n * 4 + 1] = pl.qy; quat_buf[n * 4 + 2] = pl.qz;
             quat_buf[n * 4 + 3] = (fabsf(pl.qw) > 0.0001f) ? pl.qw : 1.0f;
             slot_buf[n] = (float)md::GroundSlotAt(pl.x, pl.z);
+            scale_buf[n] = pl.Scale();
             ++n;
         }
-        if (n > 0) renderers_[m].DrawGbuf(rp, cmd, gbuf_pipeline_, pos_buf, quat_buf, n, vp16, nullptr, slot_buf);
+        if (n > 0) renderers_[m].DrawGbuf(rp, cmd, gbuf_pipeline_, pos_buf, quat_buf, n, vp16, scale_buf, slot_buf);
     }
 }

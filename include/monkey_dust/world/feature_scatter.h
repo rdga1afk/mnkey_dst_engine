@@ -21,6 +21,11 @@
 // The placement text (same lines as game/data/features_scatter.txt) built from the install's features.dat and game data; "" when the install lacks them.
 std::string BuildFeatureScatterText(const std::string& kenshi_dir);
 
+// Which texture a MAP_FEATURES record gets, by its `texture mode` (exe 140843920: 1 triplanar, 2 terrain, 3 dual texture, 4 foliage, 5 dual triplanar).
+// Of the two dual modes only the first map is drawn. layer = the value the prop programs read from the vertex.
+struct FeatureMaterial { enum Kind { GENERIC, OWN, OWN_CUT, TRIPLANAR } kind; float layer; };
+FeatureMaterial FeatureMaterialFor(int mode, bool has_texture, bool has_normal_map, float tile_x, int alpha_threshold);
+
 class FeatureScatterSystem {
 public:
     static constexpr int MAX_MESHES     = 128;
@@ -55,9 +60,10 @@ public:
         float        cam_z,
         float        radius);
 
-    // The placements of Draw without the TERRAIN-mode ones, with a caller's instanced pipeline (three samplers, the vertex block pushed to slot 0) and an extra test
-    // of each object's sphere against frustum16 (MdCamera::FrustumPlanes, 4 side planes; nullptr: none). Returns the number of objects drawn.
-    int DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, const void* vs_block, uint32_t vs_size,
+    // The placements of Draw without the TERRAIN-mode ones, with a caller's instanced pipeline (three samplers, the vertex block pushed to slot 0). `cut` (may be
+    // null) draws the alpha-cut meshes, their normal map at sampler 3. Each object's sphere is tested against frustum16 (MdCamera::FrustumPlanes, 4 side planes;
+    // nullptr: none). Returns the number of objects drawn.
+    int DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, GpuPipeline* cut, const void* vs_block, uint32_t vs_size,
                       const float* vp16, float cam_x, float cam_z, float radius, const float* frustum16);
 
 private:
@@ -65,6 +71,7 @@ private:
         int16_t mesh_idx;
         float   x, y, z;
         float   sx, sy, sz;
+        float   Scale() const;   // one uniform scale (the drawing programs have no per-axis one): the cube root of sx * sy * sz
         float   qw, qx, qy, qz;
         int8_t  mode;   // texture mode of the MAP_FEATURES record (2 = TERRAIN)
     };
@@ -77,6 +84,7 @@ private:
     int       placement_count_ = 0;
 
     void BuildInstances();
+    const GpuTexture* cut_tex_[MAX_MESHES] = {};   // normal map of the alpha-cut meshes (cache-owned)
     GpuStaticBuffer inst_;   // 8 floats per object (position, scale 1, quaternion), grouped by mesh; inst_place_[i] = its placement
     int16_t inst_place_[MAX_PLACEMENTS] = {};
     int inst_first_[MAX_MESHES] = {}, inst_count_[MAX_MESHES] = {};

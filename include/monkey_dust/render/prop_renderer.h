@@ -32,7 +32,7 @@ public:
     void SetNormalAlphaCut(const GpuTexture* nrm) { cut_nrm_ = nrm; }   // before InitFromArrays: TRANSPARENCY batch (prop_cut.frag: discard where the normal map alpha < the threshold carried in the vertex layer, 2 + t); non-instanced draws only
     void SetCullBack(bool on) { cull_back_ = on; }   // before InitFromArrays: single-sided mesh (default off: both sides)
     // A Kenshi static .mesh from the install (see LoadOgreStaticMesh): the same geometry the converted .glb held.
-    bool InitFromOgreMesh(const std::string& stored_path, float scale, float layer = 0.0f);
+    bool InitFromOgreMesh(const std::string& stored_path, float scale, float layer = 0.0f, float tile_u = 1.0f, float tile_v = 1.0f);   // tile: UV 0 x tile (material `tile X` / `tile Y`)
     bool InitFromArrays(const PropVertex* verts, uint32_t vert_count, const uint32_t* idx, uint32_t idx_count);
     static void PrewarmPipelines();   // render thread, at start: the pipeline variants InitFromArrays uses
     void Shutdown();
