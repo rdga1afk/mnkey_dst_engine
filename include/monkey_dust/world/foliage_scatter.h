@@ -111,6 +111,9 @@ bool ScatterGrassPages(const std::string& kenshi_dir, const Foliage& f, float cx
 // The expectation of ScatterGrassPages in closed form (sum over the overlay cells instead of random draws): `total` and `within` count_radius of the camera. For tests.
 bool ExpectedGrassPages(const std::string& kenshi_dir, const Foliage& f, float cx, float cz, float view_range, float option, float count_radius, double* total, double* within, std::string& err);
 
+// The zone's overlay window (129 x 129 x 4 bytes) as the grass pager paints it: every grass layer of every biome present. For tests.
+bool PaintZoneOverlay(const std::string& kenshi_dir, const Foliage& f, int zx, int zz, std::vector<uint8_t>& overlay, std::string& err);
+
 // One layer's meshes scattered over the zone rect {x0, z0, x1, z1}; biome = the biome index the places must be in (kNoBiome: the zone has one biome).
 void ScatterLayer(const Foliage& f, int layer, const float rect[4], int biome, const std::vector<Town>& towns, FoliageGround& ground, std::vector<Placed>& out);
 

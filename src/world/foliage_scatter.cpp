@@ -360,15 +360,17 @@ double Smoothed(double x, double y) {
     const int32_t xi = (int32_t)x, yi = (int32_t)y, xm = (int32_t)(x - 1), xp = (int32_t)(x + 1), ym = (int32_t)(y - 1), yp = (int32_t)(y + 1);
     return (Lattice(xm, ym) + Lattice(xp, ym) + Lattice(xm, yp) + Lattice(xp, yp)) * 0.0625 + (Lattice(xm, yi) + Lattice(xp, yi) + Lattice(xi, ym) + Lattice(xi, yp)) * 0.125 + Lattice(xi, yi) * 0.25;
 }
-double Interpolated(double x, double y) {
+struct NoiseCell { double fx, fy, a, b, c, d; bool set = false; };   // the four corner values of the last cell of one octave: neighbour pixels share them
+double Interpolated(double x, double y, NoiseCell& k) {
     const double fx = std::floor(x), fy = std::floor(y);
     const double tx = (1 - std::cos((x - fx) * 3.1415927)) * 0.5, ty = (1 - std::cos((y - fy) * 3.1415927)) * 0.5;
-    const double a = Smoothed(fx, fy), b = Smoothed(fx + 1, fy), c = Smoothed(fx, fy + 1), d = Smoothed(fx + 1, fy + 1);
+    if (!k.set || k.fx != fx || k.fy != fy) k = { fx, fy, Smoothed(fx, fy), Smoothed(fx + 1, fy), Smoothed(fx, fy + 1), Smoothed(fx + 1, fy + 1), true };
+    const double a = k.a, b = k.b, c = k.c, d = k.d;
     return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
 }
-double GrassNoise(double x, double z, double scale, double cutoff, double boost, double cap) {
+double GrassNoise(double x, double z, double scale, double cutoff, double boost, double cap, NoiseCell (&cells)[5]) {
     double s = 0;
-    for (int i = 0; i < 5; ++i) { const double fr = (double)(1 << i); s += Interpolated(fr * x / scale, fr * z / scale) * std::pow(0.5, i); }
+    for (int i = 0; i < 5; ++i) { const double fr = (double)(1 << i); s += Interpolated(fr * x / scale, fr * z / scale, cells[i]) * (1.0 / fr); }
     const double n = s * 0.5 + 0.5;
     const double v = n <= cutoff ? 0.0 : (n - cutoff) / (1 - cutoff);
     return std::max(0.0, std::min(cap, v * boost));
@@ -435,10 +437,12 @@ public:
         const uint8_t* p = &ov_[(row * 129 + col) * 4]; px[0] = p[2]; px[1] = p[1]; px[2] = p[0]; px[3] = p[3]; return true;
     }
     bool OverlayCentre(int col, int row, float* x, float* z) override { if (!(col > 0 && col < 128 && row > 0 && row < 128)) return false; *x = x0_ + ((float)col + 0.5f) * 36.f; *z = z0_ + ((float)row + 0.5f) * 36.f; return true; }
+    const uint8_t* OverlayBytes() const { return ov_; }
     void SetOverlayGreen(int col, int row, uint8_t v) override { if (col >= 0 && col < 129 && row >= 0 && row < 129) ov_[(row * 129 + col) * 4 + 1] = v; }
     float WaterLevel() override { return 100.f; }
     void PaintGrass(const Grass& g, bool filter_biome, int biome) {
         const double ns = (double)g.noise_scale * 72, bs = (double)g.blackout_noise_scale * 72;
+        NoiseCell main_cells[5], black_cells[5];
         for (int r = 0; r < 129; ++r)
             for (int c = 0; c < 129; ++c) {
                 const float x = x0_ + ((float)c + 0.5f) * 36.f, z = z0_ + ((float)r + 0.5f) * 36.f;
@@ -449,9 +453,10 @@ public:
                 uint8_t* p = &ov_[(r * 129 + c) * 4];
                 if (p[3] > 10) continue;
                 const double full = p[0] > 70 ? 0.0 : 255.0;
+                if (full == 0.0 || fade == 0.0) continue;   // the value would be 0 and never replaces p[0]
                 const double cap = g.cap;
-                double n = GrassNoise(x, z, ns, g.zero_cutoff, g.brightness_boost, cap);
-                if (g.blackout) n *= GrassNoise(x + 50007.0, z + 50007.0, bs, g.blackout_zero_cutoff, g.brightness_boost, cap);
+                double n = GrassNoise(x, z, ns, g.zero_cutoff, g.brightness_boost, cap, main_cells);
+                if (g.blackout && n != 0.0) n *= GrassNoise(x + 50007.0, z + 50007.0, bs, g.blackout_zero_cutoff, g.brightness_boost, cap, black_cells);
                 const uint8_t v = (uint8_t)((int64_t)(n * full * fade) & 0xff);
                 if (p[0] < v) p[0] = v;
             }
@@ -477,7 +482,55 @@ const std::vector<uint8_t>& SharedBiomemap(const std::string& kenshi_dir, std::s
     return bm;
 }
 
+// the zone's biomes (16 x 16 samples of the biomemap that are a BIOMES index), every grass layer of each painted into the overlay
+void PaintZone(ZoneGround& z, const Foliage& f, std::vector<int>& present) {
+    const float x0 = z.X0(), z0 = z.Z0();
+    present.clear();
+    for (int i = 0; i < 16; ++i)
+        for (int j = 0; j < 16; ++j) {
+            const int key = z.BiomeKey(x0 + ((float)i + 0.5f) * 288.f, z0 + ((float)j + 0.5f) * 288.f);
+            if (f.biome_by_index.count(key) && std::find(present.begin(), present.end(), key) == present.end()) present.push_back(key);
+        }
+    for (int c : present) for (int gi : f.biome_grass.at(f.biome_by_index.at(c))) z.PaintGrass(f.grass[gi], present.size() != 1, c);
+}
+
+// Zones the grass pager has painted: the pager runs again every 12 m of camera movement over the same zones, and a zone's paint depends only on the install.
+// A fixed set of 32 (a circle of view range 1 touches at most 16), the least recently used one leaves; about 200 KB a zone, 6.5 MB in all. Used by one thread
+// (TownFoliage's worker; the tests).
+struct PaintedZone {
+    const void* foliage = nullptr; std::string dir; int zx = 0, zz = 0; uint64_t used = 0;
+    std::unique_ptr<ZoneGround> z; std::vector<int> present; std::vector<uint8_t> base;   // base: the overlay's R after painting
+};
+const PaintedZone* Painted(const std::string& dir, const Foliage& f, int zx, int zz, const std::vector<uint8_t>& biomemap, std::string& err) {
+    static PaintedZone cache[32];
+    static uint64_t clock = 0;
+    PaintedZone* old = &cache[0];
+    for (PaintedZone& e : cache) {
+        if (e.z && e.foliage == f.grass.data() && e.zx == zx && e.zz == zz && e.dir == dir) { e.used = ++clock; return &e; }
+        if (e.used < old->used) old = &e;
+    }
+    auto z = std::make_unique<ZoneGround>(dir, zx, zz, SharedTiles(), biomemap, err);
+    if (!z->ok()) return nullptr;
+    old->foliage = f.grass.data(); old->dir = dir; old->zx = zx; old->zz = zz; old->used = ++clock;
+    PaintZone(*z, f, old->present);
+    old->base.resize(129 * 129);
+    for (int r = 0; r < 129; ++r) for (int c = 0; c < 129; ++c) { uint8_t px[4] = {}; z->OverlayAt(c, r, px); old->base[(size_t)r * 129 + c] = px[2]; }   // memory order B, G, R, A: channel 2 = R
+    old->z = std::move(z);
+    return old;
+}
+
 } // namespace
+
+bool PaintZoneOverlay(const std::string& kenshi_dir, const Foliage& f, int zx, int zz, std::vector<uint8_t>& overlay, std::string& err) {
+    const std::vector<uint8_t>& biomemap = SharedBiomemap(kenshi_dir, err);
+    if (biomemap.empty()) return false;
+    auto z = std::make_unique<ZoneGround>(kenshi_dir, zx, zz, SharedTiles(), biomemap, err);
+    if (!z->ok()) return false;
+    std::vector<int> present;
+    PaintZone(*z, f, present);
+    overlay.assign(z->OverlayBytes(), z->OverlayBytes() + 129 * 129 * 4);
+    return true;
+}
 
 bool ScatterZone(const std::string& kenshi_dir, const Foliage& f, int zx, int zz, int visibility, const std::vector<Town>& towns, std::vector<Placed>& out, std::string& err, const std::vector<int>* only_biomes) {
     OverlayTiles& tiles = SharedTiles();
@@ -641,7 +694,6 @@ uint32_t SampleColourMap(const ColourMap& m, float x, float z, float x0, float z
 
 bool ScatterGrassPages(const std::string& kenshi_dir, const Foliage& f, float cx, float cz, float view_range, float option, size_t max_blades, std::vector<Blade>& out, std::string& err) {
     static GrassTable table;
-    OverlayTiles& tiles = SharedTiles();
     const std::vector<uint8_t>& biomemap = SharedBiomemap(kenshi_dir, err);
     if (biomemap.empty()) return false;
     constexpr double kZone = 4608.0;
@@ -650,20 +702,15 @@ bool ScatterGrassPages(const std::string& kenshi_dir, const Foliage& f, float cx
     const float max_range = view_range * 10.f * 800.f;
     const int zx0 = std::max(0, (int)std::floor(((double)cx - max_range) / kZone) + 32), zx1 = std::min(63, (int)std::floor(((double)cx + max_range) / kZone) + 32);
     const int zz0 = std::max(0, (int)std::floor(((double)cz - max_range) / kZone) + 32), zz1 = std::min(63, (int)std::floor(((double)cz + max_range) / kZone) + 32);
-    std::vector<uint8_t> map(129 * 129), base(129 * 129);
+    std::vector<uint8_t> map(129 * 129);
     for (int zz = zz0; zz <= zz1; ++zz)
         for (int zx = zx0; zx <= zx1; ++zx) {
-            ZoneGround z(kenshi_dir, zx, zz, tiles, biomemap, err);
-            if (!z.ok()) return false;
+            const PaintedZone* pz = Painted(kenshi_dir, f, zx, zz, biomemap, err);
+            if (!pz) return false;
+            ZoneGround& z = *pz->z;
+            const std::vector<int>& present = pz->present;
+            const std::vector<uint8_t>& base = pz->base;
             const float x0 = z.X0(), z0 = z.Z0();
-            std::vector<int> present;
-            for (int i = 0; i < 16; ++i)
-                for (int j = 0; j < 16; ++j) {
-                    const int key = z.BiomeKey(x0 + ((float)i + 0.5f) * 288.f, z0 + ((float)j + 0.5f) * 288.f);
-                    if (f.biome_by_index.count(key) && std::find(present.begin(), present.end(), key) == present.end()) present.push_back(key);
-                }
-            for (int c : present) for (int gi : f.biome_grass.at(f.biome_by_index.at(c))) z.PaintGrass(f.grass[gi], present.size() != 1, c);
-            for (int r = 0; r < 129; ++r) for (int c = 0; c < 129; ++c) { uint8_t px[4] = {}; z.OverlayAt(c, r, px); base[(size_t)r * 129 + c] = px[2]; }   // memory order B, G, R, A: channel 2 = R
             const md::grass::TerrainFns tf{ GroundSlope, GroundHeight, &z };
             for (int c : present) {
                 GrassMapFor(z, base, present.size() != 1, c, map);
