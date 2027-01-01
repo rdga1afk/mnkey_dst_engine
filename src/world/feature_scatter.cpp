@@ -203,6 +203,8 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
             const float layer = triplanar || own ? (mat.kind == FeatureMaterial::OWN_CUT && !cut_tex_[mesh_idx] ? 2.0f : mat.layer) : 0.f;
             const std::string dev_glb = md::DevFile(glb_path);
             r.SetTriplanar(triplanar);
+            two_sided_[mesh_idx] = mode == 4;   // install materials: FeatureAlpha cull none; StaticObject, Triplanar, Feature_Terrain cull back faces
+            r.SetCullBack(!two_sided_[mesh_idx]);
             if (!(!dev_glb.empty() && r.Init(dev_glb.c_str())) && !r.InitFromOgreMesh(mesh_path, 0.1f, layer, tiled ? tile : 1.f, tiled ? tile_y : 1.f)) {
                 MD_LOG(MD_LOG_WARNING, "[FeatureScatter] failed to load %s (from %s) — skipping its placements", glb_path, mesh_path);
                 continue; // don't reserve a mesh slot for a mesh that failed to load
@@ -232,7 +234,7 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
         pd.layout.count = 4; pd.layout.stride = 36;
         pd.layout.attribs[0] = { 0, 0, GpuAttribFmt::F3 }; pd.layout.attribs[1] = { 1, 12, GpuAttribFmt::F3 };
         pd.layout.attribs[2] = { 2, 24, GpuAttribFmt::F2 }; pd.layout.attribs[3] = { 3, 32, GpuAttribFmt::F1 };
-        pd.raster.depth_test = true; pd.raster.depth_write = true; pd.raster.cull_back = false;
+        pd.raster.depth_test = true; pd.raster.depth_write = true; pd.raster.cull_back = true;
         pd.has_depth_target = true;
         pd.vert_uniform_bufs = 1; pd.frag_uniform_bufs = 0; pd.frag_samplers = 0; pd.frag_storage_bufs = 0;
         pd.color_format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UINT;
@@ -269,8 +271,9 @@ void FeatureScatterSystem::BuildInstances() {
     if (n > 0) inst_.Init(0x8892u, data, (uint32_t)(n * 8 * sizeof(float)));
 }
 
-int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, GpuPipeline* cut, const void* vs_block, uint32_t vs_size,
-                                        const float* vp16, float cam_x, float cam_z, float radius, const float* fr) {
+int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& solid, GpuPipeline& two_sided, GpuPipeline* cut, const void* vs_block, uint32_t vs_size,
+                                        const float* vp16, float cam_x, float cam_z, float radius, const float* fr, long long* triangles) {
+    if (triangles) *triangles = 0;
     if (!inst_.SDLBuffer()) return 0;
     float pn[4][4];
     if (fr) for (int p = 0; p < 4; ++p) {
@@ -283,7 +286,7 @@ int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBuf
         const float rad = renderers_[m].Radius();
         bool begun = false;
         int run_first = 0, run_count = 0;
-        auto emit = [&]() { if (run_count > 0) { renderers_[m].DrawInstancedRange(rp, cmd, (uint32_t)run_first, (uint32_t)run_count); drawn += run_count; } run_count = 0; };
+        auto emit = [&]() { if (run_count > 0) { renderers_[m].DrawInstancedRange(rp, cmd, (uint32_t)run_first, (uint32_t)run_count); drawn += run_count; if (triangles) *triangles += (long long)run_count * renderers_[m].Triangles(); } run_count = 0; };
         for (int k = inst_first_[m]; k < inst_first_[m] + inst_count_[m]; ++k) {
             const Placement& pl = placements_[inst_place_[k]];
             const float dx = pl.x - cam_x, dz = pl.z - cam_z;
@@ -292,7 +295,7 @@ int FeatureScatterSystem::DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBuf
             if (!out && fr && rad > 0.f) for (int p = 0; p < 4; ++p) if (pn[p][0] * pl.x + pn[p][1] * pl.y + pn[p][2] * pl.z + pn[p][3] < -rs) { out = true; break; }
             if (out) { emit(); continue; }
             if (!begun) {
-                renderers_[m].BeginInstanced(rp, cmd, cut && cut_tex_[m] ? *cut : pipe, inst_, vp16, nullptr, true, false, true);
+                renderers_[m].BeginInstanced(rp, cmd, cut && cut_tex_[m] ? *cut : two_sided_[m] ? two_sided : solid, inst_, vp16, nullptr, true, false, true);
                 if (cut && cut_tex_[m]) { const SDL_GPUTextureSamplerBinding nb = { cut_tex_[m]->SDLTexture(), cut_tex_[m]->SDLSampler() }; SDL_BindGPUFragmentSamplers(rp, 3, &nb, 1); }
                 if (vs_block) GpuPassView::FromRaw(rp, cmd).PushVertexUniforms(0, vs_block, vs_size);
                 begun = true;

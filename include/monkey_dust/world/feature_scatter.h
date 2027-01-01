@@ -63,11 +63,12 @@ public:
         float        cam_z,
         float        radius);
 
-    // The placements of Draw without the TERRAIN-mode ones, with a caller's instanced pipeline (three samplers, the vertex block pushed to slot 0). `cut` (may be
-    // null) draws the alpha-cut meshes, their normal map at sampler 3. Each object's sphere is tested against frustum16 (MdCamera::FrustumPlanes, 4 side planes;
-    // nullptr: none). Returns the number of objects drawn.
-    int DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& pipe, GpuPipeline* cut, const void* vs_block, uint32_t vs_size,
-                      const float* vp16, float cam_x, float cam_z, float radius, const float* frustum16);
+    // The placements of Draw without the TERRAIN-mode ones, with the caller's instanced pipelines (three samplers, the vertex block pushed to slot 0): `solid` culls
+    // back faces (the install's StaticObject), `two_sided` draws the foliage mode (FeatureAlpha: cull none), `cut` (may be null) the alpha-cut foliage meshes with
+    // their normal map at sampler 3. Each object's sphere is tested against frustum16 (MdCamera::FrustumPlanes, 4 side planes; nullptr: none). Returns the number
+    // of objects drawn; `triangles`, when given, gets theirs.
+    int DrawInstanced(SDL_GPURenderPass* rp, md::GpuCommandBufferHandle cmd, GpuPipeline& solid, GpuPipeline& two_sided, GpuPipeline* cut, const void* vs_block, uint32_t vs_size,
+                      const float* vp16, float cam_x, float cam_z, float radius, const float* frustum16, long long* triangles = nullptr);
 
 private:
     struct Placement {
@@ -87,6 +88,7 @@ private:
     int       placement_count_ = 0;
 
     void BuildInstances();
+    bool two_sided_[MAX_MESHES] = {};   // foliage mode
     const GpuTexture* cut_tex_[MAX_MESHES] = {};   // normal map of the alpha-cut meshes (cache-owned)
     GpuStaticBuffer inst_;   // 8 floats per object (position, scale 1, quaternion), grouped by mesh; inst_place_[i] = its placement
     int16_t inst_place_[MAX_PLACEMENTS] = {};

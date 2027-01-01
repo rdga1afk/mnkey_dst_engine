@@ -39,6 +39,7 @@ public:
 
     bool IsReady() const { return mesh_.loaded; }
     float Radius() const { return mesh_.radius; }
+    uint32_t Triangles() const { return mesh_.index_count / 3; }
 
     // Draw N instances inside an already-open render pass.
     // positions_xyz: float array [count * 3], each triple is (x, y, z) world pos.
