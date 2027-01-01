@@ -20,6 +20,10 @@ static_assert(sizeof(PropVertex) == 36, "PropVertex stride mismatch");
 // `path` is a game-data path (`.\data\x\y.mesh`) or a file name; it is looked up in the Kenshi install. False when the mesh is missing or has no vertices.
 bool LoadOgreStaticMesh(const std::string& path, float scale, float layer, std::vector<PropVertex>& verts, std::vector<uint32_t>& indices, bool keep_uv = true);   // keep_uv false: UV 0 everywhere (the hair .glb files carry no UV)
 
+// Vertices that are byte-equal in every field become one; the order and number of the indices stay, so every corner reads the same bytes as before.
+// (The .mesh files of map features list each triangle corner separately.)
+void WeldVertices(std::vector<PropVertex>& verts, std::vector<uint32_t>& indices);
+
 class PropMesh {
 public:
     // Load GLB from path.  Returns false and sets loaded=false on failure.

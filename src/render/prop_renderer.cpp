@@ -57,6 +57,7 @@ bool PropRenderer::SetCustomTexture(const char* path) {
 bool PropRenderer::InitFromOgreMesh(const std::string& stored_path, float scale, float layer) {
     std::vector<PropVertex> v; std::vector<uint32_t> i;
     if (!LoadOgreStaticMesh(stored_path, scale, layer, v, i)) return false;
+    WeldVertices(v, i);
     fprintf(stdout, "[PropRenderer] Ogre mesh %zu verts / %zu idx: %s\n", v.size(), i.size(), stored_path.c_str());
     return InitFromArrays(v.data(), (uint32_t)v.size(), i.data(), (uint32_t)i.size());
 }

@@ -1,5 +1,7 @@
 // PropMesh — GLB loader using cgltf (CGLTF_IMPLEMENTATION in cgltf_impl.cpp).
 // Only the first mesh primitive is loaded; positions + normals are extracted.
+#include <string_view>
+#include <unordered_map>
 #include <monkey_dust/render/prop_mesh.h>
 
 // cgltf.h lives in the same directory as this .cpp.
@@ -57,6 +59,24 @@ bool LoadOgreStaticMesh(const std::string& stored, float scale, float layer, std
         for (uint32_t i : s.indices) indices.push_back(base + i);
     }
     return !verts.empty() && !indices.empty();
+}
+
+void WeldVertices(std::vector<PropVertex>& verts, std::vector<uint32_t>& indices) {
+    std::unordered_map<std::string_view, uint32_t> seen;
+    seen.reserve(verts.size());
+    std::vector<PropVertex> out;
+    out.reserve(verts.size());   // no reallocation: the keys of `seen` point into it
+    std::vector<uint32_t> remap(verts.size());
+    for (size_t i = 0; i < verts.size(); ++i) {
+        const std::string_view key(reinterpret_cast<const char*>(&verts[i]), sizeof(PropVertex));
+        const auto it = seen.find(key);
+        if (it != seen.end()) { remap[i] = it->second; continue; }
+        remap[i] = (uint32_t)out.size();
+        out.push_back(verts[i]);
+        seen.emplace(std::string_view(reinterpret_cast<const char*>(&out.back()), sizeof(PropVertex)), remap[i]);
+    }
+    for (uint32_t& q : indices) q = remap[q];
+    verts.swap(out);
 }
 
 bool PropMesh::LoadGLB(const char* path, float layer) {
