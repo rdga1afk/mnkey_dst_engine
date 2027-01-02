@@ -37,7 +37,7 @@ void NavWorld::SetEnabled(bool on, const std::string& kenshi_dir) {
     dtNavMeshParams p; std::memset(&p, 0, sizeof p);
     p.tileWidth = navtile::kZoneMetres; p.tileHeight = navtile::kZoneMetres; p.maxTiles = kMaxTiles; p.maxPolys = 1 << 16;
     if (!nav_ || dtStatusFailed(nav_->init(&p))) { MD_LOG(MD_LOG_WARNING, "[NavWorld] navmesh init failed"); dtFreeNavMesh(nav_); nav_ = nullptr; return; }
-    query_ = dtAllocNavMeshQuery(); query_->init(nav_, 4096);
+    query_ = dtAllocNavMeshQuery(); query_->init(nav_, 65535);
     stop_ = false; stats_ = Stats{};
     worker_ = std::thread([this] { WorkerMain(); });
     enabled_ = true;
@@ -150,9 +150,15 @@ bool NavWorld::FindPath(float ax, float az, float bx, float bz, float* out, int 
     std::unique_lock<std::mutex> nl(nav_mu_, std::try_to_lock);
     if (!nl.owns_lock()) { if (busy) *busy = true; return false; }
     dtQueryFilter f; f.setIncludeFlags(1); f.setExcludeFlags(0);
-    const float a[3] = {ax, 0.f, az}, b[3] = {bx, 0.f, bz}, ext[3] = {20.f, 600.f, 20.f};
+    const float a[3] = {ax, 0.f, az}, b[3] = {bx, 0.f, bz};
     dtPolyRef ra = 0, rb = 0; float pa[3], pb[3];
-    query_->findNearestPoly(a, ext, &f, &ra, pa); query_->findNearestPoly(b, ext, &f, &rb, pb);
+    // The caller gives no height, so «nearest» in three dimensions from height 0 would take a lower polygon up to the box width away over the one at the
+    // position itself: look right under the position first, and only without a polygon there within 20 m.
+    for (const float half : {1.f, 20.f}) {
+        const float ext[3] = {half, 600.f, half};
+        if (!ra) query_->findNearestPoly(a, ext, &f, &ra, pa);
+        if (!rb) query_->findNearestPoly(b, ext, &f, &rb, pb);
+    }
     if (!ra || !rb) return false;
     static dtPolyRef path[2048]; int np = 0;
     query_->findPath(ra, rb, pa, pb, &f, path, &np, 2048);
