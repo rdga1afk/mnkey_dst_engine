@@ -51,7 +51,7 @@ jobs:
           echo "Server = https://archive.archlinux.org/repos/${ARCH_DATE}/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
           retry() { for i in 1 2 3 4 5; do "$@" && return 0; echo "attempt $i failed, waiting"; sleep $((i * 20)); done; return 1; }   # the archive server drops downloads now and then; what is already fetched stays in the cache
           retry pacman -Syyuu --noconfirm --disable-download-timeout
-          retry pacman -S --noconfirm --disable-download-timeout --needed base-devel clang cmake ninja git ccache zstd sdl3 lua54 mold freetype2
+          retry pacman -S --noconfirm --disable-download-timeout --needed base-devel gcc-libs clang cmake ninja git ccache zstd sdl3 lua54 mold freetype2
           clang --version | head -1
           echo "$EXPECT" | tr '|' '\n' | while read -r n v; do
             got=$(pacman -Q "$n" | cut -d' ' -f2)
