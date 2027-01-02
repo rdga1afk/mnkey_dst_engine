@@ -38,6 +38,7 @@ void NavWorld::SetEnabled(bool on, const std::string& kenshi_dir) {
     p.tileWidth = navtile::kZoneMetres; p.tileHeight = navtile::kZoneMetres; p.maxTiles = kMaxTiles; p.maxPolys = 1 << 16;
     if (!nav_ || dtStatusFailed(nav_->init(&p))) { MD_LOG(MD_LOG_WARNING, "[NavWorld] navmesh init failed"); dtFreeNavMesh(nav_); nav_ = nullptr; return; }
     query_ = dtAllocNavMeshQuery(); query_->init(nav_, 65535);
+    sliced_ = dtAllocNavMeshQuery(); sliced_->init(nav_, 65535);
     stop_ = false; stats_ = Stats{};
     worker_ = std::thread([this] { WorkerMain(); });
     enabled_ = true;
@@ -47,6 +48,8 @@ void NavWorld::Shutdown() {
     if (worker_.joinable()) { { std::lock_guard<std::mutex> lk(mu_); stop_ = true; } cv_.notify_all(); worker_.join(); }
     results_.clear(); requests_.clear(); pending_.clear(); live_.clear();
     if (query_) { dtFreeNavMeshQuery(query_); query_ = nullptr; }
+    if (sliced_) { dtFreeNavMeshQuery(sliced_); sliced_ = nullptr; }
+    DropSearches();
     if (nav_) { dtFreeNavMesh(nav_); nav_ = nullptr; }
     enabled_ = false; stats_ = Stats{};
 }
@@ -144,30 +147,96 @@ void NavWorld::Tick(float cam_x, float cam_z) {
     stats_.tiles_live = n; stats_.tiles_requested = (int)pending_.size();
 }
 
+namespace {
+// both searches: the same filter, ends and straight path. The filter is static because a search in parts keeps its address.
+const dtQueryFilter& WalkFilter() {
+    static const dtQueryFilter f = [] { dtQueryFilter v; v.setIncludeFlags(1); v.setExcludeFlags(0); return v; }();
+    return f;
+}
+bool FindEnds(const dtNavMeshQuery& q, const float* a, const float* b, dtPolyRef& ra, dtPolyRef& rb, float* pa, float* pb) {
+    // The caller gives no height, so «nearest» in three dimensions from height 0 would take a lower polygon up to the box width away over the one at the
+    // position itself: look right under the position first, and only without a polygon there within 20 m.
+    ra = 0; rb = 0;
+    for (const float half : {1.f, 20.f}) {
+        const float ext[3] = {half, 600.f, half};
+        if (!ra) q.findNearestPoly(a, ext, &WalkFilter(), &ra, pa);
+        if (!rb) q.findNearestPoly(b, ext, &WalkFilter(), &rb, pb);
+    }
+    return ra && rb;
+}
+bool Straight(const dtNavMeshQuery& q, const dtPolyRef* path, int np, dtPolyRef rb, const float* pa, const float* pb, float* out, int max_pts, int* n_pts, bool* complete) {
+    if (np <= 0) return false;
+    static unsigned char fl[256]; static dtPolyRef pr[256]; static float sp[256 * 3];
+    int ns = 0; q.findStraightPath(pa, pb, path, np, sp, fl, pr, &ns, std::min(max_pts, 256));
+    for (int i = 0; i < ns * 3; ++i) out[i] = sp[i];
+    *n_pts = ns; if (complete) *complete = path[np - 1] == rb;
+    return ns > 0;
+}
+constexpr int kMaxPathPolys = 2048;
+}  // namespace
+
 bool NavWorld::FindPath(float ax, float az, float bx, float bz, float* out, int max_pts, int* n_pts, bool* complete, bool* busy) {
     *n_pts = 0; if (complete) *complete = false; if (busy) *busy = false;
     if (!enabled_ || !query_ || max_pts < 2) return false;
     std::unique_lock<std::mutex> nl(nav_mu_, std::try_to_lock);
     if (!nl.owns_lock()) { if (busy) *busy = true; return false; }
-    dtQueryFilter f; f.setIncludeFlags(1); f.setExcludeFlags(0);
     const float a[3] = {ax, 0.f, az}, b[3] = {bx, 0.f, bz};
-    dtPolyRef ra = 0, rb = 0; float pa[3], pb[3];
-    // The caller gives no height, so «nearest» in three dimensions from height 0 would take a lower polygon up to the box width away over the one at the
-    // position itself: look right under the position first, and only without a polygon there within 20 m.
-    for (const float half : {1.f, 20.f}) {
-        const float ext[3] = {half, 600.f, half};
-        if (!ra) query_->findNearestPoly(a, ext, &f, &ra, pa);
-        if (!rb) query_->findNearestPoly(b, ext, &f, &rb, pb);
+    dtPolyRef ra, rb; float pa[3], pb[3];
+    if (!FindEnds(*query_, a, b, ra, rb, pa, pb)) return false;
+    static dtPolyRef path[kMaxPathPolys]; int np = 0;
+    query_->findPath(ra, rb, pa, pb, &WalkFilter(), path, &np, kMaxPathPolys);
+    return Straight(*query_, path, np, rb, pa, pb, out, max_pts, n_pts, complete);
+}
+
+void NavWorld::DropSearches() {
+    for (Search& s : search_) s = Search{};
+    path_steps_left_ = 0;
+}
+
+void NavWorld::NewPathTick(int steps) {
+    ++path_tick_;
+    path_steps_left_ = steps;
+    for (Search& s : search_) if (s.used && s.seen + 1 < path_tick_) s = Search{};
+}
+
+bool NavWorld::FindPathSliced(float ax, float az, float bx, float bz, float* out, int max_pts, int* n_pts, bool* complete, bool* busy) {
+    *n_pts = 0; if (complete) *complete = false; *busy = false;
+    if (!enabled_ || !sliced_ || max_pts < 2) return false;
+    std::unique_lock<std::mutex> nl(nav_mu_, std::try_to_lock);
+    if (!nl.owns_lock()) { *busy = true; return false; }
+    // the same search: the asker stands while it waits, so the start moves by no more than the ground snap does
+    Search* s = nullptr; Search* spare = nullptr; const Search* head = nullptr;
+    for (Search& e : search_) {
+        if (!e.used) { if (!spare) spare = &e; continue; }
+        if (std::fabs(e.a[0] - ax) < 1.f && std::fabs(e.a[1] - az) < 1.f && std::fabs(e.b[0] - bx) < 0.1f && std::fabs(e.b[1] - bz) < 0.1f) s = &e;
     }
-    if (!ra || !rb) return false;
-    static dtPolyRef path[2048]; int np = 0;
-    query_->findPath(ra, rb, pa, pb, &f, path, &np, 2048);
-    if (np <= 0) return false;
-    static unsigned char fl[256]; static dtPolyRef pr[256]; static float sp[256 * 3];
-    int ns = 0; query_->findStraightPath(pa, pb, path, np, sp, fl, pr, &ns, std::min(max_pts, 256));
-    for (int i = 0; i < ns; ++i) { out[i * 3] = sp[i * 3]; out[i * 3 + 1] = sp[i * 3 + 1]; out[i * 3 + 2] = sp[i * 3 + 2]; }
-    *n_pts = ns; if (complete) *complete = path[np - 1] == rb;
-    return ns > 0;
+    const float a[3] = {ax, 0.f, az}, b[3] = {bx, 0.f, bz};
+    dtPolyRef ra, rb; float pa[3], pb[3];
+    if (!s) {
+        if (!FindEnds(*sliced_, a, b, ra, rb, pa, pb)) return false;   // no polygon: known at once, nothing to queue
+        *busy = true;
+        if (!spare) return false;                                      // the table is full: asked again later
+        s = spare; *s = Search{{ax, az}, {bx, bz}, ++path_order_, path_tick_, true, false};
+    }
+    *busy = true;
+    s->seen = path_tick_;
+    for (const Search& e : search_) if (e.used && (!head || e.order < head->order)) head = &e;
+    if (s != head || path_steps_left_ <= 0) return false;
+    const float sa[3] = {s->a[0], 0.f, s->a[1]}, sb[3] = {s->b[0], 0.f, s->b[1]};
+    if (!FindEnds(*sliced_, sa, sb, ra, rb, pa, pb)) { *s = Search{}; *busy = false; return false; }
+    if (!s->started) {
+        if (dtStatusFailed(sliced_->initSlicedFindPath(ra, rb, pa, pb, &WalkFilter()))) { *s = Search{}; *busy = false; return false; }
+        s->started = true;
+    }
+    int done = 0;
+    const dtStatus st = sliced_->updateSlicedFindPath(path_steps_left_, &done);
+    path_steps_left_ -= done; path_steps_ += done;
+    if (dtStatusInProgress(st)) return false;
+    if (dtStatusFailed(st)) { s->started = false; return false; }   // a tile went away under the search: start it again
+    static dtPolyRef path[kMaxPathPolys]; int np = 0;
+    sliced_->finalizeSlicedFindPath(path, &np, kMaxPathPolys);
+    *s = Search{}; *busy = false;
+    return Straight(*sliced_, path, np, rb, pa, pb, out, max_pts, n_pts, complete);
 }
 
 }  // namespace md::nav
