@@ -1,3 +1,4 @@
+#include <monkey_dust/core/load_tick.h>
 #include <monkey_dust/render/ground_slot.h>
 #include <monkey_dust/world/feature_scatter.h>
 #include <monkey_dust/render/gpu_pass_view.h>
@@ -215,6 +216,7 @@ bool FeatureScatterSystem::Init(const char* scatter_path, const char* mesh_dir) 
             }
             strncpy(mesh_names_[mesh_idx], name, sizeof(mesh_names_[mesh_idx]) - 1);
             ++mesh_count_;
+            md::LoadTick("feature meshes");
         }
 
         Placement& pl = placements_[placement_count_++];

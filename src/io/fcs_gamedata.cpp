@@ -1,5 +1,6 @@
 // Load order and record merging. Behaviour ported from Project Okran src/io/mods.rs and src/data/gamedata.rs (MIT,
 // Copyright (c) 2026 brayniac6-glitch), see THIRD_PARTY.md.
+#include <monkey_dust/core/load_tick.h>
 #include <monkey_dust/io/fcs_gamedata.h>
 #include <algorithm>
 #include <cctype>
@@ -186,7 +187,9 @@ void GameDataContainer::ApplyFile(const std::string& name, const File& file) {
     size_t source = files.size();
     files.push_back(name);
     id_counter = std::max(id_counter, file.header.id_counter);
+    size_t applied = 0;
     for (const Record& r : file.records) {
+        if ((++applied & 2047) == 0) md::LoadTick("game data merge");
         uint32_t flags = r.datatype & 0x7fffffffu;
         auto it = records.find(r.string_id);
         GameData* rec;
@@ -212,6 +215,7 @@ void GameDataContainer::ApplyFile(const std::string& name, const File& file) {
 bool GameDataContainer::Load(const LoadOrder& lo, Error& err) {
     for (const auto& n : lo.missing) warnings.push_back("[Mods] Mod '" + n + "' not found");
     for (const LoadEntry& f : lo.files) {
+        md::LoadTick("game data file");
         File file; Error e;
         if (ReadFile(f.path, file, e)) ApplyFile(f.name, file);
         else if (f.core) { err = e; return false; }

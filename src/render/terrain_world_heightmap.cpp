@@ -1,3 +1,4 @@
+#include <monkey_dust/core/load_tick.h>
 #include <monkey_dust/render/terrain_world_heightmap.h>
 #include <monkey_dust/render/gpu_compute.h>
 #include <monkey_dust/render/gpu_copy_pass.h>
@@ -83,6 +84,7 @@ bool TerrainWorldHeightmap::Init(md::GpuDeviceHandle dev) {
 
     float hmin = 1e9f, hmax = -1e9f;
     for (int row = 0; row < N; ++row) {
+        if ((row & 1023) == 1023) md::LoadTick("world heightmap rows");
         int zzi, lrow; SampleIndexToZone(row, zzi, lrow);
         for (int col = 0; col < N; ++col) {
             int zxi, lcol; SampleIndexToZone(col, zxi, lcol);
@@ -107,6 +109,7 @@ bool TerrainWorldHeightmap::Init(md::GpuDeviceHandle dev) {
         return false;
     }
     for (size_t i = 0; i < (size_t)N * (size_t)N; ++i) {
+        if ((i & ((1u << 23) - 1)) == ((1u << 23) - 1)) md::LoadTick("world heightmap packing");
         float norm = (h_tmp[i] - hmin) / range;
         uint32_t v = (uint32_t)(norm * 65535.f + 0.5f);
         if (v > 65535u) v = 65535u;
@@ -179,6 +182,7 @@ bool TerrainWorldHeightmap::Init(md::GpuDeviceHandle dev) {
     // #398: no SDL_GenerateMipmapsForGPUTexture call -- single level only,
     // see kNumLevels=1's doc comment above.
     md::GpuDevice::Get().Submit(cmd);
+    md::LoadTick("world heightmap upload");
     GpuReleaseTransferBuffer(dev, tb);
 
     fprintf(stderr, "[TerrainWorldHeightmap] ready: %dx%d R16_UNORM, %u mips, height=[%.2f,%.2f]m, extent=%.1fm\n",
@@ -292,6 +296,7 @@ bool TerrainWorldHeightmap::Init(md::GpuDeviceHandle dev) {
         md::GpuFenceHandle fence = md::GpuDevice::Get().SubmitAndAcquireFence(bcmd);
         if (fence) {
             md::GpuDevice::Get().WaitForFence(fence);
+            md::LoadTick("world normal bake");
             md::GpuDevice::Get().ReleaseFence(fence);
         }
         bake_pipeline.Destroy();

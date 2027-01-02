@@ -1,4 +1,5 @@
 // FCS reader. Behaviour ported from Project Okran src/io/fcs.rs (MIT, Copyright (c) 2026 brayniac6-glitch), see THIRD_PARTY.md.
+#include <monkey_dust/core/load_tick.h>
 #include <monkey_dust/io/fcs.h>
 #include <cstdio>
 #include <cstring>
@@ -164,6 +165,7 @@ bool Parse(const uint8_t* data, size_t size, File& out, Error& err) {
     for (int32_t i = 0; i < h.record_count; ++i) {
         out.records.emplace_back();
         if (!ReadRecord(r, h.filetype, out.records.back())) return false;
+        if ((i & 2047) == 2047) md::LoadTick("game data records");
     }
     out.has_trailer = h.filetype == FILETYPE_V15 && r.pos < size;
     if (out.has_trailer) {

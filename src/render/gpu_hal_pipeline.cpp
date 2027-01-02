@@ -1,3 +1,4 @@
+#include <monkey_dust/core/load_tick.h>
 #include <chrono>
 #include <monkey_dust/render/gpu_hal_types.h>
 #include <monkey_dust/render/gpu_pipeline.h>
@@ -574,6 +575,7 @@ bool GpuPipeline::Create(const Desc& desc) {
     md::GpuResourceTracker::Get().OnPipelineCreate();
     MD_LOG(MD_LOG_INFO, "[GpuPipeline] SDL_GPU pipeline created: %s / %s (%.1f ms)",
            desc.vert_path, desc.frag_path, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_create0).count());
+    md::LoadTick("pipelines");   // a real creation only: a cached pipeline is not a piece of the load
     return true;
 }
 
